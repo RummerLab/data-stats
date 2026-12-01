@@ -29,7 +29,13 @@ import { gzipSync } from 'node:zlib';
 
 import { createGet, refreshJobs, sleep, WEATHER_CHUNK_DELAY_MS } from './external-refresh.mjs';
 
-import { readSeries, validateDaily, chunks, groupTimes, OISST_MAX_LAG_DAYS } from './erddap.mjs';
+import {
+	readSeries,
+	validateDaily,
+	chunks,
+	readChlorophyllGrids,
+	OISST_MAX_LAG_DAYS
+} from './erddap.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = process.env.EXTERNAL_DIR || join(root, 'external');
@@ -398,7 +404,6 @@ function km(lat1, lon1, lat2, lon2) {
 async function chlorophyll() {
 	const base = 'https://coastwatch.noaa.gov/erddap/griddap/noaacwNPPVIIRSSQchlaWeekly.csv';
 	const [cLat, cLon] = [-17.535, -149.835];
-	const box = '%5B(0.0)%5D%5B(-17.20):1:(-17.85)%5D%5B(-150.15):1:(-149.50)%5D';
 	const cells = new Map(); // "lat|lon" → [lat, lon]
 	const weeks = new Map(); // date → Map("lat|lon" → mg m⁻³)
 	// Two weeks per request: CoastWatch's gateway gives up after about 20 s (502). Each week costs
@@ -411,18 +416,21 @@ async function chlorophyll() {
 		.slice(2);
 	if (!times.length || !times.every((t) => /^\d{4}-\d{2}-\d{2}T[\d:]+Z$/.test(t)))
 		throw new Error('chlorophyll: unreadable week list');
-	for (const [s, e] of groupTimes(times, 2)) {
-		const text = await get(`${base}?chlor_a%5B(${s}):1:(${e})%5D${box}`, { retry404: true });
-		for (const line of text.trim().split('\n').slice(2)) {
-			const [time, , lat, lon, chl] = line.split(',');
-			const key = `${lat}|${lon}`;
-			cells.set(key, [Number(lat), Number(lon)]);
-			const week = weeks.get(time.slice(0, 10)) ?? new Map();
-			const v = Number(chl);
-			if (Number.isFinite(v) && v > 0) week.set(key, v);
-			weeks.set(time.slice(0, 10), week);
-		}
-		await sleep(1000);
+	for await (const line of readChlorophyllGrids({
+		base,
+		times,
+		get,
+		sleep,
+		cacheDir: process.env.CHLOROPHYLL_CACHE_DIR
+	})) {
+		const [time, , lat, lon, chl] = line.split(',');
+		const key = `${lat}|${lon}`;
+		cells.set(key, [Number(lat), Number(lon)]);
+		const date = time.slice(0, 10);
+		const week = weeks.get(date) ?? new Map();
+		const v = Number(chl);
+		if (Number.isFinite(v) && v > 0) week.set(key, v);
+		weeks.set(date, week);
 	}
 	const valid = new Map();
 	for (const w of weeks.values()) for (const k of w.keys()) valid.set(k, (valid.get(k) ?? 0) + 1);

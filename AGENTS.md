@@ -106,7 +106,8 @@ samples/fixture/         synthetic workbooks for tests/CI (committed)
 
 - `fetch-external.mjs --only=chlorophyll` reads NOAA S-NPP VIIRS science-quality weekly chlorophyll (`noaacwNPPVIIRSSQchlaWeekly` on coastwatch.noaa.gov ERDDAP; the pfeg copy only redirects there) for a box around Moorea and writes one median per week (`external/chlorophyll-weekly.csv`, `chlorophyll_weekly` table, `sets.chl` for the week holding the set date).
 - The median covers an offshore ring: pixels within 30 km of Moorea's centre and ≥ 10 km from any pixel with no value in more than half the weeks (land and coast, Tahiti's included). Coastal pixels read tens of times the open ocean (land in the pixel, lagoon floor, haze), and some get a value often enough that "never valid" misses them. The job throws if the ring shrinks below 40 pixels.
-- Requests ask for two published weeks at a time (`groupTimes` over the dataset's time list, which also stops at the newest week: an end past it is a 404). CoastWatch's gateway answers 502 after about 20 s and each week costs it 2–4 s, more when busy: half-years always failed (three weekly refreshes in Nov 2026) and single months still did now and then. Science-quality weeks lag by about six weeks. It is the ocean around the island, not lagoon water; don't describe it as conditions in the nurseries.
+- CoastWatch can return 502/503/504 or time out on two-week grids. Retry those pairs as separate weeks and require all 342 grid cells per week. The refresh workflow caches complete historical grids in `CHLOROPHYLL_CACHE_DIR`, including progress from partial runs, and always refetches the latest eight published weeks. The offshore ring still uses the full record. Bump the workflow cache prefix to reread history after a dataset or query change.
+- Science-quality weeks lag by about six weeks. The grid measures open ocean around the island. Describe nursery conditions using lagoon measurements.
 
 ### Catch model (#54)
 

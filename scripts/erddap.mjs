@@ -1,4 +1,70 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 export const OISST_MAX_LAG_DAYS = 17;
+
+/** Reuse complete historical grids so the offshore ring still uses the full time series. */
+export async function* readChlorophyllGrids({ base, times, get, sleep, cacheDir }) {
+	const box = '%5B(0.0)%5D%5B(-17.20):1:(-17.85)%5D%5B(-150.15):1:(-149.50)%5D';
+	const recent = new Set(times.slice(-8));
+	const request = (start, end, tries) =>
+		get(`${base}?chlor_a%5B(${start}):1:(${end})%5D${box}`, { retry404: true, tries });
+	const parse = (csv, expected) => {
+		const [header, , ...lines] = csv.trim().split(/\r?\n/);
+		const pixels = new Map(expected.map((time) => [time, new Set()]));
+		for (const line of lines) {
+			const [time, , lat, lon] = line.split(',');
+			pixels.get(time)?.add(`${lat}|${lon}`);
+		}
+		const size = 18 * 19; // Pixel count from the fixed griddap box above.
+		if (
+			header !== 'time,altitude,latitude,longitude,chlor_a' ||
+			lines.length !== expected.length * size ||
+			[...pixels.values()].some((keys) => keys.size !== size)
+		)
+			throw new Error(`chlorophyll: incomplete grid for ${expected.join(', ')}`);
+		return lines;
+	};
+	if (cacheDir) mkdirSync(cacheDir, { recursive: true });
+	for (const [start, end] of groupTimes(times, 2)) {
+		const expected = start === end ? [start] : [start, end];
+		const file =
+			cacheDir && !recent.has(end) && join(cacheDir, `${Date.parse(start)}-${Date.parse(end)}.csv`);
+		if (file) {
+			let cached;
+			try {
+				cached = parse(readFileSync(file, 'utf8'), expected);
+			} catch (err) {
+				if (err.code !== 'ENOENT') console.warn(`[external] ${err.message}; refetching ${start}`);
+			}
+			if (cached) {
+				yield* cached;
+				continue;
+			}
+		}
+		let csv;
+		try {
+			csv = await request(start, end, start === end ? 5 : 2);
+		} catch (err) {
+			if (start === end || (![502, 503, 504].includes(err.status) && err.name !== 'TimeoutError'))
+				throw err;
+			console.warn(`[external] ${err.message}; fetching the two weeks separately`);
+			await sleep(1000);
+			const first = await request(start, start, 5);
+			parse(first, [start]);
+			await sleep(1000);
+			const second = await request(end, end, 5);
+			csv = `${first.trim()}\n${parse(second, [end]).join('\n')}\n`;
+		}
+		const lines = parse(csv, expected);
+		if (file) {
+			writeFileSync(`${file}.tmp`, csv);
+			renameSync(`${file}.tmp`, file);
+		}
+		yield* lines;
+		await sleep(1000);
+	}
+}
 
 /** Yearly [start, end] chunks between two ISO dates. */
 export function chunks(start, end, lagDays = 0) {
