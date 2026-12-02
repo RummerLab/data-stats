@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { readSeries, validateDaily, chunks, groupTimes, OISST_MAX_LAG_DAYS } from './erddap.mjs';
+import {
+	readSeries,
+	validateDaily,
+	chunks,
+	groupTimes,
+	readChlorophyllGrids,
+	OISST_MAX_LAG_DAYS
+} from './erddap.mjs';
 const csv = (value) =>
 	`time,zlev,latitude,longitude,sst\nUTC,m,degrees_north,degrees_east,degree_C\n2013-08-01T12:00:00Z,0,-17.625,210.125,${value}\n`;
 const options = {
@@ -150,4 +160,70 @@ test('time groups cover every published step once, with a short last group', () 
 		['2023-07-09', '2023-07-09']
 	]);
 	assert.deepEqual(groupTimes([], 2), []);
+});
+
+const chlorophyllOptions = {
+	base: 'https://example.test/chlorophyll.csv',
+	sleep: async () => {},
+	times: Array.from({ length: 10 }, (_, i) =>
+		new Date(Date.UTC(2020, 0, 15 + 7 * i, 12)).toISOString().replace('.000', '')
+	)
+};
+
+function chlorophyllCsv(times, pixelCount = 342) {
+	return [
+		'time,altitude,latitude,longitude,chlor_a',
+		'UTC,m,degrees_north,degrees_east,mg m^-3',
+		...times.flatMap((time) =>
+			Array.from(
+				{ length: pixelCount },
+				(_, i) =>
+					`${time},0,${-17.2 - Math.floor(i / 19) * 0.0375},${-150.15 + (i % 19) * 0.0375},0.12`
+			)
+		)
+	].join('\n');
+}
+
+async function collectChlorophyll(options) {
+	const lines = [];
+	for await (const line of readChlorophyllGrids({ ...chlorophyllOptions, ...options }))
+		lines.push(line);
+	return lines;
+}
+
+test('chlorophyll splits a failed pair and resumes from completed historical grids after a later outage', async (t) => {
+	const cacheDir = mkdtempSync(join(tmpdir(), 'chlorophyll-'));
+	t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+	const [first, second, third] = chlorophyllOptions.times;
+	const unavailable = Object.assign(new Error('503 from CoastWatch'), { status: 503 });
+	const requests = [];
+	let outage = true;
+	const get = async (url, { tries }) => {
+		const [, start, end] = decodeURIComponent(url).match(/\[\(([^)]+)\):1:\(([^)]+)\)\]/);
+		requests.push([start, end, tries]);
+		if (outage && ((start === first && end === second) || start === third)) throw unavailable;
+		return chlorophyllCsv(start === end ? [start] : [start, end]);
+	};
+	await assert.rejects(collectChlorophyll({ cacheDir, get }), unavailable);
+	assert.deepEqual(requests.slice(0, 3), [
+		[first, second, 2],
+		[first, first, 5],
+		[second, second, 5]
+	]);
+
+	outage = false;
+	requests.length = 0;
+	const lines = await collectChlorophyll({ cacheDir, get });
+	assert.equal(lines.length, chlorophyllOptions.times.length * 342);
+	assert.equal(lines[0].split(',')[0], first);
+	assert.equal(requests.length, 4);
+	assert.equal(requests[0][0], third);
+});
+
+test('chlorophyll fails when a response is missing part of a grid', async () => {
+	const times = chlorophyllOptions.times.slice(0, 2);
+	await assert.rejects(
+		collectChlorophyll({ times, get: async () => chlorophyllCsv(times, 341) }),
+		/incomplete grid/
+	);
 });

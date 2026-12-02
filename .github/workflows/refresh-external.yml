@@ -37,10 +37,30 @@ jobs:
         with:
           node-version: 26
 
+      - name: Restore historical chlorophyll grids
+        id: chlorophyll-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/chlorophyll-grids
+          key: chlorophyll-grids-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: chlorophyll-grids-v1-
+
       - name: Fetch snapshots
         id: fetch
         continue-on-error: true
+        env:
+          CHLOROPHYLL_CACHE_DIR: ${{ runner.temp }}/chlorophyll-grids
         run: node scripts/fetch-external.mjs
+
+      # Save complete grids even when a later request failed, so the next run can resume.
+      - name: Save historical chlorophyll grids
+        if: ${{ !cancelled() && steps.fetch.outcome != 'skipped' && steps.chlorophyll-cache.outputs.cache-primary-key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/chlorophyll-grids
+          key: ${{ steps.chlorophyll-cache.outputs.cache-primary-key }}
 
       - name: Detect changes
         id: diff
