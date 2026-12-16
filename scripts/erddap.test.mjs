@@ -7,6 +7,8 @@ import {
 	readSeries,
 	validateDaily,
 	chunks,
+	monthChunks,
+	previousChunk,
 	groupTimes,
 	readChlorophyllGrids,
 	OISST_MAX_LAG_DAYS
@@ -160,6 +162,29 @@ test('time groups cover every published step once, with a short last group', () 
 		['2023-07-09', '2023-07-09']
 	]);
 	assert.deepEqual(groupTimes([], 2), []);
+});
+
+test('monthChunks splits years into calendar months and merges a lag window', () => {
+	assert.deepEqual(monthChunks('2013-08-01', '2013-10-15'), [
+		['2013-08-01', '2013-08-31'],
+		['2013-09-01', '2013-09-30'],
+		['2013-10-01', '2013-10-15']
+	]);
+	assert.deepEqual(monthChunks('2026-12-20', '2027-01-10', OISST_MAX_LAG_DAYS), [
+		['2026-12-20', '2027-01-10']
+	]);
+});
+
+test('previousChunk keeps published OISST days and leaves known gaps null', () => {
+	const previous = new Map([
+		['2013-08-01', 25.1],
+		['2013-08-03', 25.3]
+	]);
+	const kept = previousChunk(previous, '2013-08-01', '2013-08-03');
+	assert.equal(kept.get('2013-08-01').sst, 25.1);
+	assert.equal(kept.get('2013-08-02').sst, null);
+	assert.equal(kept.get('2013-08-03').sst, 25.3);
+	assert.equal(previousChunk(new Map(), '2013-08-01', '2013-08-03'), null);
 });
 
 const chlorophyllOptions = {

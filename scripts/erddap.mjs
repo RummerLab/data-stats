@@ -66,6 +66,20 @@ export async function* readChlorophyllGrids({ base, times, get, sleep, cacheDir 
 	}
 }
 
+const DAY_MS = 86_400_000;
+const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+
+/** Merge trailing chunks so the request ending at `last` covers the publication-lag window. */
+function mergeLagWindow(out, end, lagDays) {
+	if (!lagDays) return out;
+	const earliest = Date.parse(end) - lagDays * DAY_MS;
+	while (out.length > 1 && Date.parse(out.at(-1)[0]) > earliest) {
+		const tail = out.pop();
+		out.at(-1)[1] = tail[1];
+	}
+	return out;
+}
+
 /** Yearly [start, end] chunks between two ISO dates. */
 export function chunks(start, end, lagDays = 0) {
 	const out = [];
@@ -78,12 +92,43 @@ export function chunks(start, end, lagDays = 0) {
 	}
 	// Keep the entire publication-lag window in the request ending at `last`.
 	// In early January, December 31 may still be outside the published time axis.
-	const earliest = Date.parse(end) - lagDays * 86400000;
-	while (out.length > 1 && Date.parse(out.at(-1)[0]) > earliest) {
-		const tail = out.pop();
-		out.at(-1)[1] = tail[1];
+	return mergeLagWindow(out, end, lagDays);
+}
+
+/** Monthly [start, end] chunks between two ISO dates (PacIOOS CRW yearly requests time out). */
+export function monthChunks(start, end, lagDays = 0) {
+	const out = [];
+	let t = Date.parse(start);
+	const last = Date.parse(end);
+	while (t <= last) {
+		const s = isoDay(t);
+		const y = Number(s.slice(0, 4));
+		const m = Number(s.slice(5, 7));
+		const monthLast = Date.UTC(y, m, 0); // last calendar day of month m
+		const e = isoDay(Math.min(monthLast, last));
+		out.push([s, e]);
+		t = Date.UTC(y, m, 1); // first day of next month
 	}
-	return out;
+	return mergeLagWindow(out, end, lagDays);
+}
+
+/**
+ * Copy published OISST values for [start, end]. Days the snapshot already lacked stay null so
+ * gap recovery can still ask the mirror. Returns null when the snapshot has nothing in range.
+ * Used when a historical OISST chunk is blocked (403) or times out.
+ */
+export function previousChunk(previous, start, end) {
+	const out = new Map();
+	let n = 0;
+	for (let t = Date.parse(start); t <= Date.parse(end); t += DAY_MS) {
+		const date = isoDay(t);
+		const v = previous.get(date);
+		if (Number.isFinite(v)) {
+			out.set(date, { sst: v });
+			n++;
+		} else out.set(date, { sst: null });
+	}
+	return n ? out : null;
 }
 
 /** [first, last] of each run of `size` published time steps (requests by step, not by date). */
