@@ -4,7 +4,8 @@
  *
  *   node scripts/fetch-external.mjs            # everything since 2013-08-01
  *   node scripts/fetch-external.mjs --only=tide,climate
- *   node scripts/fetch-external.mjs --only=oisst # repair SST in the existing ocean snapshot
+ *   node scripts/fetch-external.mjs --only=oisst # SST column only
+ *   node scripts/fetch-external.mjs --only=ocean # alias for oisst,crw,waves
  *
  * Sources (all free, no API key):
  * - Open-Meteo Historical Weather API (ERA5 / ERA5-Land reanalysis, CC BY 4.0)
@@ -33,6 +34,8 @@ import {
 	readSeries,
 	validateDaily,
 	chunks,
+	monthChunks,
+	previousChunk,
 	readChlorophyllGrids,
 	OISST_MAX_LAG_DAYS
 } from './erddap.mjs';
@@ -43,10 +46,24 @@ const START = '2013-08-01';
 const LAT = -17.53;
 const LON = -149.83;
 const TZ = 'Pacific/Tahiti';
+const OCEAN_HEADER = [
+	'date',
+	'oisst',
+	'crw_sst',
+	'crw_anom',
+	'crw_hotspot',
+	'crw_dhw',
+	'crw_baa',
+	'wave_max',
+	'wave_period',
+	'wave_dir',
+	'swell_max'
+];
 const only = (process.argv.find((a) => a.startsWith('--only=')) ?? '')
 	.slice(7)
 	.split(',')
-	.filter(Boolean);
+	.filter(Boolean)
+	.flatMap((name) => (name === 'ocean' ? ['oisst', 'crw', 'waves'] : [name]));
 const want = (name) => only.length === 0 || only.includes(name);
 
 mkdirSync(OUT, { recursive: true });
@@ -139,39 +156,86 @@ async function weather() {
 	);
 }
 
-async function erddapSeries(base, dataset, vars, lat, lon, start, end, zlev = false, lagDays = 0) {
-	return readSeries({
-		base,
-		dataset,
-		vars,
-		lat,
-		lon,
-		chunks: chunks(start, end, lagDays),
-		zlev,
-		get,
-		sleep
-	});
+/** Load ocean-daily.csv into a date → row map; create an empty table when absent. */
+function loadOceanRows() {
+	const byDate = new Map();
+	let header = [...OCEAN_HEADER];
+	try {
+		const lines = readFileSync(join(OUT, 'ocean-daily.csv'), 'utf8').trim().split(/\r?\n/);
+		header = lines.shift().split(',');
+		for (const name of OCEAN_HEADER) if (!header.includes(name)) header.push(name);
+		for (const line of lines) {
+			const cells = line.split(',');
+			const row = header.map((_, i) => cells[i] ?? '');
+			row[0] = cells[0];
+			byDate.set(cells[0], row);
+		}
+	} catch {
+		/* first ocean write builds the file */
+	}
+	return { header, byDate };
+}
+
+/** Merge column updates into ocean-daily.csv (adds new dates; leaves other columns alone). */
+function upsertOceanColumns(updates) {
+	const { header, byDate } = loadOceanRows();
+	const idx = Object.fromEntries(header.map((name, i) => [name, i]));
+	for (const [date, cols] of updates) {
+		let row = byDate.get(date);
+		if (!row) {
+			row = header.map((name) => (name === 'date' ? date : ''));
+			byDate.set(date, row);
+		}
+		for (const [col, value] of Object.entries(cols)) {
+			if (!(col in idx)) throw new Error(`ocean snapshot has no ${col} column`);
+			row[idx[col]] = value;
+		}
+	}
+	const dates = [...byDate.keys()].sort();
+	writeCsv(
+		'ocean-daily.csv',
+		header,
+		dates.map((d) => byDate.get(d))
+	);
 }
 
 // OISST uses 0–360° longitude and a surface zlev dimension.
 async function fetchOisst(end) {
+	const previous = previousOisst();
+	const chunkList = chunks(START, end, OISST_MAX_LAG_DAYS);
+	const rows = new Map();
 	// upwell only redirects this dataset to coastwatch.pfeg; asking there directly skips a host
-	// that answered GitHub's runners with 403 on 24 Nov 2026.
-	const rows = await erddapSeries(
-		'https://coastwatch.pfeg.noaa.gov/erddap',
-		'ncdcOisst21Agg',
-		['sst'],
-		-17.625,
-		210.125,
-		START,
-		end,
-		true,
-		OISST_MAX_LAG_DAYS
-	);
+	// that answered GitHub's runners with 403 on 24 Nov 2026. Historical chunks that still 403 or
+	// time out keep the previous snapshot when it has any values in that range.
+	for (const [i, [start, stop]] of chunkList.entries()) {
+		const final = i === chunkList.length - 1;
+		try {
+			const part = await readSeries({
+				base: 'https://coastwatch.pfeg.noaa.gov/erddap',
+				dataset: 'ncdcOisst21Agg',
+				vars: ['sst'],
+				lat: -17.625,
+				lon: 210.125,
+				zlev: true,
+				chunks: [[start, stop]],
+				latest: final,
+				get,
+				sleep
+			});
+			for (const [date, record] of part) rows.set(date, record);
+		} catch (err) {
+			if (final) throw err;
+			const kept = previousChunk(previous, start, stop);
+			if (!kept) throw err;
+			console.warn(
+				`[external] OISST ${start}–${stop}: kept previous snapshot (${err.message ?? err})`
+			);
+			for (const [date, record] of kept) rows.set(date, record);
+		}
+	}
 	// The legacy aggregation omits some archived dates. Recover those from NOAA's
 	// complete OISST v2.1 final-product mirror, never interpolate or invent values.
 	// If upwell refuses, a gap day keeps the value an earlier run recovered from that mirror.
-	const previous = previousOisst();
 	const mirror = 'https://upwell.pfeg.noaa.gov/erddap/griddap/oisst_rclone.csv';
 	// The mirror lags too: a hole after its newest day stays blank until a later run fills it.
 	let mirrorLast;
@@ -238,40 +302,48 @@ function previousOisst() {
 	return out;
 }
 
-// Repair only SST without refreshing the independent CRW and wave snapshots.
 async function oisst() {
 	const values = await fetchOisst(daysAgo(2));
-	const lines = readFileSync(join(OUT, 'ocean-daily.csv'), 'utf8').trim().split(/\r?\n/);
-	const header = lines.shift().split(',');
-	const col = header.indexOf('oisst');
-	if (col < 0) throw new Error('ocean snapshot has no oisst column');
-	const rows = lines.map((line) => {
-		const row = line.split(',');
-		row[col] = fmt(values.get(row[0])?.sst);
-		return row;
-	});
-	writeCsv('ocean-daily.csv', header, rows);
+	const updates = new Map();
+	for (const [date, record] of values) updates.set(date, { oisst: fmt(record.sst) });
+	upsertOceanColumns(updates);
 }
 
-async function ocean() {
+async function crw() {
 	const end = daysAgo(2);
-	const oisst = await fetchOisst(end);
-	const crw = await erddapSeries(
-		'https://pae-paha.pacioos.hawaii.edu/erddap',
-		'dhw_5km',
-		['CRW_SST', 'CRW_SSTANOMALY', 'CRW_HOTSPOT', 'CRW_DHW', 'CRW_BAA'],
-		-17.475,
-		-149.825,
-		START,
-		end
-	);
+	// Monthly chunks: PacIOOS yearly dhw_5km requests hit the 120 s timeout on GitHub runners.
+	const series = await readSeries({
+		base: 'https://pae-paha.pacioos.hawaii.edu/erddap',
+		dataset: 'dhw_5km',
+		vars: ['CRW_SST', 'CRW_SSTANOMALY', 'CRW_HOTSPOT', 'CRW_DHW', 'CRW_BAA'],
+		lat: -17.475,
+		lon: -149.825,
+		chunks: monthChunks(START, end),
+		get,
+		sleep
+	});
+	const updates = new Map();
+	for (const [date, c] of series) {
+		updates.set(date, {
+			crw_sst: fmt(c.CRW_SST),
+			crw_anom: fmt(c.CRW_SSTANOMALY),
+			crw_hotspot: fmt(c.CRW_HOTSPOT),
+			crw_dhw: fmt(c.CRW_DHW),
+			crw_baa: fmt(c.CRW_BAA, 0)
+		});
+	}
+	upsertOceanColumns(updates);
+}
+
+async function waves() {
+	const end = daysAgo(2);
 	const waveVars = [
 		'wave_height_max',
 		'wave_period_max',
 		'wave_direction_dominant',
 		'swell_wave_height_max'
 	];
-	const waves = new Map();
+	const series = new Map();
 	for (const model of ['era5_ocean', 'best_match']) {
 		const from = model === 'era5_ocean' ? START : '2021-10-01';
 		for (const [s, e] of chunks(from, end)) {
@@ -281,48 +353,23 @@ async function ocean() {
 				`&daily=${waveVars.join(',')}${model === 'era5_ocean' ? '&models=era5_ocean' : ''}`;
 			const j = await get(url, { json: true });
 			j.daily.time.forEach((t, i) => {
-				const prev = waves.get(t) ?? {};
+				const prev = series.get(t) ?? {};
 				for (const v of waveVars) if (prev[v] == null) prev[v] = j.daily[v][i];
-				waves.set(t, prev);
+				series.set(t, prev);
 			});
 			await sleep(1200);
 		}
 	}
-	const dates = [...new Set([...oisst.keys(), ...crw.keys(), ...waves.keys()])].sort();
-	writeCsv(
-		'ocean-daily.csv',
-		[
-			'date',
-			'oisst',
-			'crw_sst',
-			'crw_anom',
-			'crw_hotspot',
-			'crw_dhw',
-			'crw_baa',
-			'wave_max',
-			'wave_period',
-			'wave_dir',
-			'swell_max'
-		],
-		dates.map((d) => {
-			const o = oisst.get(d) ?? {};
-			const c = crw.get(d) ?? {};
-			const w = waves.get(d) ?? {};
-			return [
-				d,
-				fmt(o.sst),
-				fmt(c.CRW_SST),
-				fmt(c.CRW_SSTANOMALY),
-				fmt(c.CRW_HOTSPOT),
-				fmt(c.CRW_DHW),
-				fmt(c.CRW_BAA, 0),
-				fmt(w.wave_height_max),
-				fmt(w.wave_period_max),
-				fmt(w.wave_direction_dominant, 0),
-				fmt(w.swell_wave_height_max)
-			];
-		})
-	);
+	const updates = new Map();
+	for (const [date, w] of series) {
+		updates.set(date, {
+			wave_max: fmt(w.wave_height_max),
+			wave_period: fmt(w.wave_period_max),
+			wave_dir: fmt(w.wave_direction_dominant, 0),
+			swell_max: fmt(w.swell_wave_height_max)
+		});
+	}
+	upsertOceanColumns(updates);
 }
 
 async function tide() {
@@ -630,8 +677,9 @@ async function school() {
 
 const jobs = {
 	weather,
-	...(only.includes('oisst') ? { oisst } : {}),
-	ocean,
+	oisst,
+	crw,
+	waves,
 	chlorophyll,
 	tide,
 	climate,
