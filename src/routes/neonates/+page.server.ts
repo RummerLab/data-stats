@@ -7,6 +7,7 @@ import {
 	birthdays,
 	gestationSst,
 	recruitment,
+	sizeAtBirthSst,
 	uwcAtRecapture
 } from '#lib/server/analytics/birthdays';
 import {
@@ -190,6 +191,7 @@ export const load: PageServerLoad = () =>
 			ageFirst: ageAtFirstCapture(d),
 			birthSst: birthTimingSst(d),
 			timingEffects: birthTimingEffects(d),
+			birthSize: sizeAtBirthSst(d),
 			stats,
 			weeks,
 			openCm: openShare('Cm'),

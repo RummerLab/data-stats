@@ -9,6 +9,7 @@ import {
 	RECRUIT_FIRST_DAY,
 	growthFromBirth,
 	recruitment,
+	sizeAtBirthSst,
 	uwcAtRecapture,
 	uwcBirthdays
 } from './birthdays';
@@ -258,5 +259,29 @@ describe('birthTimingEffects', () => {
 		expect(r.seen.notFollowed).toBe(4);
 		expect(r.seen.n).toBe(22);
 		expect(r.seen.groups.reduce((a, g) => a + g.seen, 0)).toBe(11);
+	});
+});
+
+describe('sizeAtBirthSst', () => {
+	it('back-calculates length at birth with the within-pup growth rate', () => {
+		const individuals: unknown[] = [];
+		const captures: unknown[] = [];
+		// Ten pups first caught 6 days old (UWC 1) at 560 mm, then 20 days later at 570 mm:
+		// 0.5 mm/day, so 557 mm at birth.
+		for (let i = 0; i < 10; i++) {
+			const id = `P${i}`;
+			individuals.push({ id, birthday: '2022-11-04' });
+			captures.push(cap(id, '2022-11-10', 1, { birthday: '2022-11-04', tlMm: 560 }));
+			captures.push(cap(id, '2022-11-30', null, { tlMm: 570 }));
+		}
+		const ocean = [
+			{ date: '2021-12-15', oisst: 27.5, crwSst: null },
+			{ date: '2022-06-15', oisst: 28.5, crwSst: null }
+		];
+		const d = { individuals, captures, labSharks: [], ocean } as unknown as Dataset;
+		const r = sizeAtBirthSst(d);
+		expect(r.rate).toBe(0.5);
+		expect(r.points).toEqual([{ season: '2022-2023', n: 10, tl: 557, sst: 28 }]);
+		expect(r.uwc1.seasons).toBe(1);
 	});
 });

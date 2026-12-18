@@ -558,6 +558,60 @@ export function birthTimingSst(d: Dataset) {
 	};
 }
 
+/** Seasons need this many pups for a size-at-birth point. */
+export const BIRTH_SIZE_MIN = 10;
+
+/**
+ * Size at birth against sea temperature during pregnancy (#196, idea G). Each blacktip whose
+ * birthday was scored at UWC 1–3 gets a back-calculated length at birth: its TL at that capture
+ * minus the within-pup growth rate (`growthFromBirth`) times its estimated age (6, 18 or 30
+ * days). The season mean (≥ 10 pups) is set against mean SST from December to September before
+ * the season, as on the open-scar chart. `uwc1` repeats it with UWC 1 pups only (about 6 days
+ * old, so the back-calculation barely matters) as a check on the growth rate's influence.
+ */
+export function sizeAtBirthSst(
+	d: Pick<Dataset, 'captures' | 'individuals' | 'labSharks' | 'ocean'>
+) {
+	const rate = growthFromBirth(d).mmPerDay;
+	const pups: { season: string; tl0: number; uwc: number }[] = [];
+	if (rate != null)
+		for (const { birthday, from } of uwcBirthdays(d).values()) {
+			if (from.kind !== 'field' || from.tlMm == null || !from.date) continue;
+			const age = daysBetween(birthday, from.date);
+			if (age < 0) continue;
+			pups.push({ season: from.season, tl0: from.tlMm - rate * age, uwc: from.uwc! });
+		}
+	const bySeason = (rows: typeof pups) =>
+		[...new Set(rows.map((p) => p.season))]
+			.sort()
+			.map((season) => {
+				const v = rows.filter((p) => p.season === season).map((p) => p.tl0);
+				return {
+					season,
+					n: v.length,
+					tl: round(mean(v), 1),
+					sst: round(gestationSst(d, season), 2)
+				};
+			})
+			.filter(
+				(p): p is typeof p & { tl: number; sst: number } =>
+					p.n >= BIRTH_SIZE_MIN && p.tl != null && p.sst != null
+			);
+	const points = bySeason(pups);
+	const check = bySeason(pups.filter((p) => p.uwc === 1));
+	const xy = points.map((p) => [p.sst, p.tl] as [number, number]);
+	const xy1 = check.map((p) => [p.sst, p.tl] as [number, number]);
+	const f = linearFit(xy);
+	return {
+		rate,
+		n: pups.length,
+		points,
+		link: !f ? null : f.p >= 0.05 ? 'none' : f.slope < 0 ? 'smaller' : 'larger',
+		stats: fitText(xy, 'mm per °C'),
+		uwc1: { seasons: check.length, stats: check.length >= 3 ? fitText(xy1, 'mm per °C') : null }
+	};
+}
+
 /** Ordinary least squares with standard errors; null if X'X is singular or no residual df. */
 function fitOls(y: number[], X: number[][]) {
 	const n = y.length;
