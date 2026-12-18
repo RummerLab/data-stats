@@ -150,6 +150,9 @@
 				? `, last seen ${date(ind.lastDate)}`
 				: ''}
 			{#if ind.tags.length > 1}· tags {ind.tags.join(', ')}{/if}
+			{#if ind.birthday}· born {data.birthdayAtLatest ? 'on or before' : 'about'}
+				{date(ind.birthday)}
+				<span class="muted small">(estimated from the umbilical wound)</span>{/if}
 		</p>
 		{#if ind.conflict}
 			<p class="callout small">
@@ -302,6 +305,9 @@
 				{ key: 'mass', label: 'Mass (kg)', num: true },
 				{ key: 'k', label: 'K', num: true, dp: 3 },
 				{ key: 'umbilical', label: 'Umbilical' },
+				...(data.captures.some((c) => c.uwc != null)
+					? [{ key: 'uwc', label: 'UWC', num: true }]
+					: []),
 				{ key: 'sst', label: 'SST °C', num: true },
 				{ key: 'notes', label: 'Notes' },
 				{ key: 'source', label: 'Source' }

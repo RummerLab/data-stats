@@ -2,6 +2,8 @@
 	import ScarTransitions from '#lib/components/ScarTransitions.svelte';
 	import ChartCard from '#lib/components/ChartCard.svelte';
 	import BarChart from '#lib/components/charts/BarChart.svelte';
+	import BoxPlot from '#lib/components/charts/BoxPlot.svelte';
+	import Histogram from '#lib/components/charts/Histogram.svelte';
 	import LineChart from '#lib/components/charts/LineChart.svelte';
 	import Scatter from '#lib/components/charts/Scatter.svelte';
 	import { num, pct, pValue, season } from '#lib/format';
@@ -14,6 +16,7 @@
 		return `${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]}`;
 	};
 	const withWindow = $derived(data.window.filter((w) => w.n >= 5));
+	const b = $derived(data.birthdays);
 </script>
 
 <div class="container">
@@ -188,4 +191,117 @@
 	</section>
 
 	<ScarTransitions groups={data.scarTransitions} />
+
+	<section class="section" id="birthdays">
+		<h2 class="h">Estimated birthdays</h2>
+		{#if b.n}
+			<p class="muted">
+				The lab's curated blacktip dataset scores the umbilical wound class (UWC 1–4) at each
+				capture and back-calculates a birthday from it: about 6, 18, 30 and 36 days before capture
+				for classes 1 to 4 (Debaere et al. 2023). Recaptured pups that don't fit the model keep the
+				birthday from their earliest capture. These are estimates, one per shark. A healed wound
+				(UWC 4) only says a pup is at least 36 days old, so the {num(b.nHealed)} sharks first scored at
+				UWC 4 are left out of the charts below: they use the {num(b.n)} blacktips first scored at UWC
+				1–3, from {season(b.firstSeason ?? '')} to {season(b.lastSeason ?? '')}.
+			</p>
+		{:else}
+			<p class="muted">
+				No curated blacktip workbook with umbilical wound classes and birthdays has been imported.
+			</p>
+		{/if}
+	</section>
+
+	{#if b.n}
+		<section class="section grid-2">
+			<ChartCard
+				title="When blacktip pups are born"
+				papers={['debaere2023umbilicus']}
+				subtitle="Estimated birthdays by week, all seasons together (one per shark, UWC 1–3)"
+				note={b.medianDay != null ? `Median estimated birthday: ${dayLabel(b.medianDay)}.` : ''}
+			>
+				<Histogram
+					edges={b.edges}
+					series={[{ name: 'Births', color: SPECIES.Cm.color, counts: b.counts }]}
+					xFormat={dayLabel}
+					xLabel="Estimated birthday"
+					yLabel="Sharks"
+					markers={b.medianDay != null ? [{ x: b.medianDay, label: 'Median' }] : []}
+				/>
+			</ChartCard>
+			<ChartCard
+				title="Birth timing by season"
+				papers={['debaere2023umbilicus']}
+				subtitle="Estimated birthdays per season (UWC 1–3, seasons with ≥ 10 sharks)"
+				stats={b.stats.season}
+			>
+				<BoxPlot
+					boxes={b.bySeason.map((x) => ({ ...x, name: season(x.name), stats: x.stats! }))}
+					yLabel="Birthday"
+					yFormat={dayLabel}
+				/>
+			</ChartCard>
+			<ChartCard
+				title="Early, peak and late births each season"
+				subtitle="Estimated birth month of pups first scored at UWC 1–3: August–October, November, December–February"
+				stats={b.stats.timing}
+			>
+				<BarChart
+					stacked
+					categories={b.timingShare.map((r) => season(r.season))}
+					series={[
+						{
+							name: 'Early (Aug–Oct)',
+							color: 'var(--series-3)',
+							values: b.timingShare.map((r) => r.early)
+						},
+						{
+							name: 'Peak (Nov)',
+							color: 'var(--series-1)',
+							values: b.timingShare.map((r) => r.peak)
+						},
+						{
+							name: 'Late (Dec–Feb)',
+							color: 'var(--series-7)',
+							values: b.timingShare.map((r) => r.late)
+						}
+					]}
+				/>
+			</ChartCard>
+			<ChartCard
+				title="Birth timing by nursery"
+				papers={['debaere2023umbilicus']}
+				subtitle="Estimated birthdays by the nursery where the wound was scored (UWC 1–3, ≥ 10 sharks), earliest median first"
+				stats={b.stats.site}
+			>
+				<BoxPlot
+					boxes={b.bySite.filter((x) => x.stats).map((x) => ({ ...x, stats: x.stats! }))}
+					yLabel="Birthday"
+					yFormat={dayLabel}
+				/>
+			</ChartCard>
+			<ChartCard
+				title="Size by umbilical wound class"
+				papers={['debaere2023umbilicus']}
+				subtitle="Blacktip total length at the first capture of the season with a UWC (1 = fresh wound, 4 = healed)"
+				stats={b.stats.uwc}
+			>
+				<BoxPlot
+					boxes={b.uwcSize.filter((x) => x.stats).map((x) => ({ ...x, stats: x.stats! }))}
+					yLabel="TL (mm)"
+					yFormat={(v) => num(v)}
+				/>
+			</ChartCard>
+			<ChartCard
+				title="Body condition and birth timing"
+				subtitle="Fulton's K of newborns (UWC 1–3) at the capture their birthday was scored from"
+				stats={b.stats.k}
+			>
+				<BoxPlot
+					boxes={b.kTiming.filter((x) => x.stats).map((x) => ({ ...x, stats: x.stats! }))}
+					yLabel="K"
+					yFormat={(v) => num(v, 2)}
+				/>
+			</ChartCard>
+		</section>
+	{/if}
 </div>

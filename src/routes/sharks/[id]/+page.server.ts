@@ -15,6 +15,8 @@ export const load: PageServerLoad = ({ params }) => {
 	const sites = [...new Set(caps.map((c) => c.siteId).filter(Boolean))] as string[];
 	return {
 		ind: { ...ind, tags: JSON.parse(ind.tags ?? '[]') as string[] },
+		// A birthday scored from a healed wound (UWC 4) is the latest it could be.
+		birthdayAtLatest: caps.find((c) => ind.birthday && c.birthday === ind.birthday)?.uwc === 4,
 		captures: caps.map((c) => ({
 			date: c.date,
 			season: c.season,
@@ -27,6 +29,7 @@ export const load: PageServerLoad = ({ params }) => {
 			mass: c.massKg,
 			k: round(fulton(c), 3),
 			umbilical: c.umbilical,
+			uwc: c.uwc,
 			age: c.ageClass,
 			time: c.captureMin,
 			sst: c.sst,

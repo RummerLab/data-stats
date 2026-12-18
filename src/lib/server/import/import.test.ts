@@ -35,6 +35,31 @@ describe('import of the synthetic fixture', () => {
 			expect(d.captures.filter((c) => c.individualId === i.id).length).toBe(i.nCaptures);
 	});
 
+	it('enriches blacktip captures from the curated workbook without adding any', () => {
+		const cm = d.captures.filter((c) => c.species === 'Cm' && c.season === '2022-2023');
+		expect(cm.length).toBeGreaterThan(50);
+		// Every synthetic curated row matches a capture (by tag) and carries its UWC and birthday.
+		expect(cm.every((c) => c.uwc != null && c.birthday != null && c.curatedCode)).toBe(true);
+		expect(d.captures.filter((c) => c.season === '2021-2022').every((c) => c.uwc == null)).toBe(
+			true
+		);
+		const first = cm.filter((c) => c.birthdayFromUwc === 1);
+		expect(first.length).toBeGreaterThan(0);
+		for (const c of first) {
+			const age = { 1: 6, 2: 18, 3: 30, 4: 36 }[c.uwc!]!;
+			expect(Date.parse(c.date!) - Date.parse(c.birthday!)).toBe(age * 86_400_000);
+		}
+		const withBirthday = d.individuals.filter((i) => i.birthday);
+		expect(withBirthday.length).toBe(new Set(cm.map((c) => c.individualId)).size);
+		expect(
+			d.issues.some((i) => i.category === 'curated' && /matches no capture/.test(i.message))
+		).toBe(false);
+		// The curated set log is a cross-check only: one summary per season, all sets found.
+		const summary = d.issues.filter((i) => /^Curated set log 20/.test(i.message));
+		expect(summary.map((i) => i.message.slice(16, 25))).toEqual(['2021-2022', '2022-2023']);
+		expect(summary.every((i) => /(\d+) of \1 sets found/.test(i.message))).toBe(true);
+	});
+
 	it('imports logger CSVs and joins in-situ temperature to sets', () => {
 		expect(d.loggerFiles.map((f) => [f.system, f.siteId, f.siteBasis]).sort()).toEqual([
 			['EnvLogger', 'tiki', 'download GPS'],

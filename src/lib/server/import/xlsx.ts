@@ -53,6 +53,8 @@ export interface Sheet {
 	name: string;
 	hidden: boolean;
 	rows: SheetRow[];
+	/** Uncompressed size in bytes when the sheet was too large to read (its rows are empty). */
+	tooLarge?: number;
 }
 
 export interface Workbook {
@@ -125,9 +127,25 @@ function resolveTarget(target: string): string {
 	return `xl/${target.replace(/^\.\//, '')}`;
 }
 
-export function readWorkbook(bytes: Uint8Array): Workbook {
+/**
+ * Sheets above this uncompressed size are not read. A sheet formatted down to Excel's last row
+ * can reach hundreds of MB of empty XML (one curated set log has a 251 MB summary sheet), which
+ * would cost seconds and most of a small server's memory on every rebuild.
+ */
+export const MAX_SHEET_BYTES = 64 * 1024 * 1024;
+
+export function readWorkbook(bytes: Uint8Array, maxSheetBytes = MAX_SHEET_BYTES): Workbook {
+	const oversized = new Map<string, number>();
 	const files = unzipSync(bytes, {
-		filter: (f) => f.name.startsWith('xl/') && (f.name.endsWith('.xml') || f.name.endsWith('.rels'))
+		filter: (f) => {
+			if (!f.name.startsWith('xl/') || !(f.name.endsWith('.xml') || f.name.endsWith('.rels')))
+				return false;
+			if (f.name.startsWith('xl/worksheets/') && f.originalSize > maxSheetBytes) {
+				oversized.set(f.name, f.originalSize);
+				return false;
+			}
+			return true;
+		}
 	});
 	const text = (name: string) => (files[name] ? strFromU8(files[name]) : '');
 
@@ -171,10 +189,12 @@ export function readWorkbook(bytes: Uint8Array): Workbook {
 		const rid = attr(m[0], 'r:id');
 		const path = rid ? rels.get(rid) : undefined;
 		const state = attr(m[0], 'state');
+		const tooLarge = path ? oversized.get(path) : undefined;
 		sheets.push({
 			name,
 			hidden: state === 'hidden' || state === 'veryHidden',
-			rows: path ? parseSheet(text(path), shared, dateStyles, date1904) : []
+			rows: path && tooLarge == null ? parseSheet(text(path), shared, dateStyles, date1904) : [],
+			...(tooLarge != null ? { tooLarge } : {})
 		});
 	}
 

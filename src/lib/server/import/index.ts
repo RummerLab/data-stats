@@ -75,9 +75,23 @@ import { checkRecaptures } from './recaptures';
 import { SITE_DEFS } from './sites';
 import { computeAllNurseryRoutes } from '../oceanRoutes';
 import { readWorkbook } from './xlsx';
+import {
+	birthdayFromUwc,
+	compareCurated,
+	crossCheckSetLog,
+	curatedSiteNumbers,
+	isCuratedCaptureSheet,
+	isCuratedSetLog,
+	linkCurated,
+	mergeCurated,
+	parseCuratedCaptures,
+	parseCuratedSetLog,
+	type CuratedCapture,
+	type CuratedSet
+} from './curated';
 
 /** Bump when import logic changes so existing caches rebuild on the next start. */
-export const IMPORTER_VERSION = '13';
+export const IMPORTER_VERSION = '14';
 
 const MIGRATIONS = import.meta.glob('/drizzle/*.sql', {
 	query: '?raw',
@@ -193,6 +207,9 @@ interface Parsed {
 	adultEffort: AdultEffort[];
 	loggers: LoggerFile[];
 	register: RegisterRow[];
+	/** Curated blacktip capture rows, one list per workbook. */
+	curated: CuratedCapture[][];
+	curatedSets: CuratedSet[];
 	files: { file: string; kind: string; sheets: number }[];
 }
 
@@ -216,6 +233,8 @@ function parseAll(dataDir: string, log: IssueLog): Parsed {
 		adultEffort: [],
 		loggers: [],
 		register: [],
+		curated: [],
+		curatedSets: [],
 		files: []
 	};
 	const unreadable = (path: string, err: NodeJS.ErrnoException) =>
@@ -272,8 +291,25 @@ function parseAll(dataDir: string, log: IssueLog): Parsed {
 			});
 			continue;
 		}
+		for (const sheet of wb.sheets)
+			if (sheet.tooLarge != null)
+				log.add(
+					'info',
+					'sheets',
+					`Sheet not read: ${Math.round(sheet.tooLarge / 1e6)} MB of XML (formatted far past its data). Clearing the unused rows in Excel would let it be read.`,
+					{ file: rel, sheet: sheet.name }
+				);
 		const seasonMatch = base.match(/(20\d\d)\s*[-–_]\s*(20\d\d)/);
-		if (isLoggerRegister(wb)) {
+		const curatedSheets = wb.sheets.filter(isCuratedCaptureSheet);
+		if (curatedSheets.length) {
+			// Checked before the name rules: these are recognised by their columns, not their name.
+			p.files.push({ file: rel, kind: 'Curated blacktip captures', sheets: wb.sheets.length });
+			const sites = curatedSiteNumbers(wb);
+			p.curated.push(curatedSheets.flatMap((s) => parseCuratedCaptures(s, sites, rel, log)));
+		} else if (isCuratedSetLog(wb)) {
+			p.files.push({ file: rel, kind: 'Curated set log', sheets: wb.sheets.length });
+			p.curatedSets.push(...parseCuratedSetLog(wb, rel));
+		} else if (isLoggerRegister(wb)) {
 			// Checked first: its name ("…Locations…") would otherwise read as the nursery GPS sheet.
 			p.files.push({ file: rel, kind: 'Temperature logger register', sheets: wb.sheets.length });
 			p.register.push(...parseLoggerRegister(wb));
@@ -547,6 +583,52 @@ export function runImport(
 	const tagToIndividual = new Map<string, string>();
 	for (const c of caps) for (const t of c.tags) tagToIndividual.set(t, c.individualId);
 
+	// --- curated blacktip data: enrich matched captures, never add any -------------------------
+	const curatedOf = new Map<number, CuratedCapture>();
+	if (p.curated.length) {
+		// The largest curated file first: it supersedes the smaller ones it overlaps.
+		const merged = mergeCurated(
+			[...p.curated].sort((a, b) => b.length - a.length),
+			log
+		);
+		const capById = new Map(caps.map((c) => [c.id, c]));
+		const links = linkCurated(merged, caps, log);
+		compareCurated(links, capById, log);
+		for (const l of links) curatedOf.set(l.captureId, l.row);
+		// Courtney's shark codes against the importer's individuals: report, don't apply.
+		const codeInd = new Map<string, Set<string>>();
+		for (const l of links)
+			if (l.row.code) {
+				const set = codeInd.get(l.row.code) ?? new Set<string>();
+				set.add(capById.get(l.captureId)!.individualId);
+				codeInd.set(l.row.code, set);
+			}
+		for (const [code, ids] of codeInd)
+			if (ids.size > 1)
+				log.add(
+					'info',
+					'curated',
+					`Curated code ${code} groups captures the tags read as ${ids.size} different sharks (${[...ids].join(', ')})`,
+					merged.find((r) => r.code === code)?.ref
+				);
+	}
+	const birthdayOf = new Map<string, string>();
+	for (const c of [...caps].sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))) {
+		const b = curatedOf.get(c.id)?.birthday;
+		if (!b) continue;
+		const had = birthdayOf.get(c.individualId);
+		if (!had) birthdayOf.set(c.individualId, b);
+		else if (had !== b && Math.abs(daysBetween(had, b)) > 7)
+			log.add(
+				'info',
+				'curated',
+				`Shark ${c.individualId} has estimated birthdays ${had} and ${b} on different captures; the earliest capture's (${had}) is used`,
+				curatedOf.get(c.id)!.ref
+			);
+	}
+	for (const ind of individuals) ind.birthday = birthdayOf.get(ind.id) ?? null;
+	if (p.curatedSets.length) crossCheckSetLog(p.curatedSets, p.sets, log);
+
 	// --- environment ----------------------------------------------------------------------------
 	const wDaily = new Map(readCsv(opts.externalDir, 'weather-daily.csv').map((r) => [r.date, r]));
 	const wHourly = new Map(readCsv(opts.externalDir, 'weather-hourly.csv').map((r) => [r.ts, r]));
@@ -756,6 +838,15 @@ export function runImport(
 			ageClass: c.ageClass,
 			umbilical: c.umbilical,
 			uss: c.uss,
+			uwc: curatedOf.get(c.id)?.uwc ?? null,
+			lifeStage: curatedOf.get(c.id)?.lifeStage ?? null,
+			birthday: curatedOf.get(c.id)?.birthday ?? null,
+			birthdayFromUwc: curatedOf.has(c.id)
+				? curatedOf.get(c.id)!.birthday
+					? Number(birthdayFromUwc(curatedOf.get(c.id)!))
+					: null
+				: null,
+			curatedCode: curatedOf.get(c.id)?.code ?? null,
 			pclMm: c.pclMm,
 			flMm: c.flMm,
 			tlMm: c.tlMm,
