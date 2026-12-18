@@ -13,6 +13,7 @@ Web app for **http://data.physioshark.org/**: thirteen seasons (2013-14 → 2025
 3. **The SQLite database is a disposable cache.** It is rebuilt whenever the fingerprint of `DATA_DIR` + `external/` + bundled schema SQL + `IMPORTER_VERSION` changes. There is no migration path to protect: edit `src/lib/server/db/schema.ts`, run `pnpm db:generate`, and the next start rebuilds. **Bump `IMPORTER_VERSION` in `src/lib/server/import/index.ts` whenever import logic changes** so deployed caches rebuild.
 4. **Show everything** (owner decision, 2026-11): crew names and free-text field notes are public on the site.
 5. **Correlation ≠ cause.** Analyses are exploratory. Page copy must not assert a finding the data doesn't show; check the numbers before writing a claim (several first-draft claims were wrong: wind direction, tide state of sets). Findings are computed live (`analytics/findings.ts`), never hard-coded numbers.
+6. **No data, no claim** (owner, 2026-12). Hold the site to the standard of a peer-reviewed paper: never make up, impute or infer data the records don't hold, and never present something there is no data for. Leave missing seasons or groups out and say why; don't extrapolate past the data; if a sample is too small to support a chart, report the n instead of drawing it.
 
 ## Stack & tooling
 
