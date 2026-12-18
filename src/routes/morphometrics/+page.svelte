@@ -136,6 +136,62 @@
 				yFormat={(v) => num(v, 2)}
 			/>
 		</ChartCard>
+		{#if data.gfBySite.length > 1}
+			<ChartCard
+				title="Newborn blacktip girth factor by nursery"
+				papers={['weideli2019condition']}
+				subtitle="(Pectoral + dorsal + caudal girth) ÷ precaudal length, the lab's cleaned-data measure, for newborns (nurseries with ≥ 8)"
+				note={`A higher factor means a stouter pup for its length.${data.gfFirstSeason ? ` Girths are in the logs from ${season(data.gfFirstSeason)}.` : ''}`}
+				stats={data.stats.gfSite}
+			>
+				<BoxPlot
+					boxes={data.gfBySite.map((b) => ({ ...b, stats: b.stats!, color: SPECIES.Cm.color }))}
+					yLabel="Girth factor"
+					yFormat={(v) => num(v, 2)}
+				/>
+			</ChartCard>
+		{/if}
+		{#if data.gfBySeason.length > 1}
+			<ChartCard
+				title="Newborn blacktip girth factor by season"
+				papers={['weideli2019condition']}
+				subtitle="(Pectoral + dorsal + caudal girth) ÷ precaudal length for newborns (seasons with ≥ 8)"
+				note={data.gfUnmarked.length
+					? `${data.gfUnmarked.map(season).join(' and ')}: girths were measured, but too few captures are marked as newborns (umbilical scar or age class) to plot.`
+					: ''}
+				stats={data.stats.gfSeason}
+			>
+				<BoxPlot
+					boxes={data.gfBySeason.map((b) => ({
+						...b,
+						name: season(b.name),
+						stats: b.stats!,
+						color: SPECIES.Cm.color
+					}))}
+					yLabel="Girth factor"
+					yFormat={(v) => num(v, 2)}
+				/>
+			</ChartCard>
+		{/if}
+		{#if data.kPairs.length >= 20}
+			<ChartCard
+				title="Condition on precaudal length against total length"
+				papers={['weideli2019condition']}
+				subtitle="Newborn blacktips: K = 100·mass(g)/length(cm)³ on PCL (the lab's cleaned data) against TL (Fulton's K on this site)"
+				note={`K on PCL comes out about ${num(data.kRatio, 1)} times larger (median) because PCL is shorter. The closer the points sit to one line, the more the two rank pups the same way; scatter comes from how tail length varies between pups.`}
+				stats={data.stats.kPcl}
+			>
+				<Scatter
+					points={data.kPairs}
+					xLabel="Fulton's K on TL"
+					yLabel="K on PCL"
+					xFormat={(v) => num(v, 2)}
+					yFormat={(v) => num(v, 2)}
+					r={2.5}
+					opacity={0.45}
+				/>
+			</ChartCard>
+		{/if}
 		<ChartCard
 			title="Blacktip size by season"
 			subtitle="Total length at first capture"

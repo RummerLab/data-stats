@@ -6,6 +6,8 @@ import {
 	fieldCaptures,
 	firstPerSeason,
 	fulton,
+	fultonPcl,
+	girthFactor,
 	isNeonate,
 	round,
 	siteName
@@ -15,12 +17,19 @@ import {
 	histogram,
 	linearFit,
 	mean,
+	median,
 	pairs,
 	powerFit,
 	welch,
 	wilson
 } from '#lib/stats';
-import { fitText, groupsText, trendText, twoGroupText } from '#lib/server/analytics/tests';
+import {
+	fitText,
+	groupsText,
+	rankText,
+	trendText,
+	twoGroupText
+} from '#lib/server/analytics/tests';
 import { num, pValue } from '#lib/format';
 import type { PageServerLoad } from './$types';
 
@@ -130,6 +139,23 @@ export const load: PageServerLoad = () =>
 				stats: boxOf(neoCm.filter((c) => c.siteId === id).map(fulton))
 			}))
 			.filter((b) => b.stats && b.stats.n >= 8);
+		// Cleaned-data measures (the lab's formulas), on newborns like Fulton's K above.
+		const gfSiteValues = nurseries.map((id) =>
+			neoCm.filter((c) => c.siteId === id).map(girthFactor)
+		);
+		const gfBySite = nurseries
+			.map((id, i) => ({ name: siteName(d, id), stats: boxOf(gfSiteValues[i]) }))
+			.filter((b) => b.stats && b.stats.n >= 8);
+		const gfSeasonValues = d.seasons.map((season) =>
+			neoCm.filter((c) => c.season === season).map(girthFactor)
+		);
+		const gfBySeason = d.seasons
+			.map((season, i) => ({ name: season, stats: boxOf(gfSeasonValues[i]) }))
+			.filter((b) => b.stats && b.stats.n >= 8);
+		const kPairs = neoCm
+			.map((c) => ({ x: fulton(c), y: fultonPcl(c) }))
+			.filter((p): p is { x: number; y: number } => p.x != null && p.y != null)
+			.map((p) => ({ x: round(p.x, 3)!, y: round(p.y, 3)! }));
 		const kBySeason = (s: string) =>
 			d.seasons.map((season) =>
 				round(
@@ -240,6 +266,12 @@ export const load: PageServerLoad = () =>
 					'mm'
 				)
 			],
+			gfSite: groupsText(gfSiteValues, 'nurseries'),
+			gfSeason: [
+				groupsText(gfSeasonValues, 'seasons'),
+				trendText(gfBySeason.map((b) => b.stats?.median ?? null))
+			],
+			kPcl: rankText(kPairs.map((p) => [p.x, p.y])),
 			claspers: fitText(
 				claspers.map((c) => [c.x, c.y]),
 				'mm per mm'
@@ -258,6 +290,17 @@ export const load: PageServerLoad = () =>
 			lwNa: lw('Na'),
 			conversions,
 			kBySite,
+			gfBySite,
+			gfBySeason,
+			kPairs,
+			gfFirstSeason: gfBySeason[0]?.name ?? null,
+			// Seasons with girths but too few captures marked as newborns to plot.
+			gfUnmarked: d.seasons.filter(
+				(season, i) =>
+					(gfSeasonValues[i].filter((v) => v != null).length ?? 0) < 8 &&
+					sp('Cm').filter((c) => c.season === season && girthFactor(c) != null).length >= 8
+			),
+			kRatio: round(median(kPairs.map((p) => p.y / p.x)), 1),
 			kSeasons: d.seasons,
 			kCm: kBySeason('Cm'),
 			kNa: kBySeason('Na'),

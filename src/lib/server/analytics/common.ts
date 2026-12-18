@@ -31,6 +31,32 @@ export function fulton(c: { massKg: number | null; tlMm: number | null }): numbe
 	return k > 0.2 && k < 2.5 ? k : null;
 }
 
+/**
+ * Condition factor on precaudal length, the lab's cleaned-data formula: K = 100·W(g)/PCL(cm)³
+ * (Ricker 1975; Froese 2006). About 2.5 times the TL value, since PCL is shorter.
+ */
+export function fultonPcl(c: { massKg: number | null; pclMm: number | null }): number | null {
+	if (c.massKg == null || c.pclMm == null || c.pclMm <= 0) return null;
+	const k = (100 * c.massKg * 1000) / (c.pclMm / 10) ** 3;
+	return k > 0.4 && k < 4 ? k : null;
+}
+
+/**
+ * Girth factor, the lab's cleaned-data formula: (pectoral + dorsal + caudal girth) / PCL, unitless
+ * (Weideli et al. 2019). Needs all three girths.
+ */
+export function girthFactor(c: {
+	pecGirthMm: number | null;
+	dorsGirthMm: number | null;
+	caudGirthMm: number | null;
+	pclMm: number | null;
+}): number | null {
+	const { pecGirthMm: p, dorsGirthMm: d, caudGirthMm: g, pclMm: l } = c;
+	if (!p || !d || !g || !l || p <= 0 || d <= 0 || g <= 0 || l <= 0) return null;
+	const v = (p + d + g) / l;
+	return v > 0.5 && v < 2 ? v : null;
+}
+
 export const isNeonate = (c: Capture) =>
 	c.ageClass === 'neonate' || c.umbilical === 'open' || c.umbilical === 'semi';
 
