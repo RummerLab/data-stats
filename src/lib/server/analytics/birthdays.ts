@@ -10,8 +10,8 @@ import { daysBetween } from '../import/normalize';
 import { round, siteName, boxOf, fulton, firstPerSeason, seasonDay } from './common';
 import { fitText, groupsText, rankText, tableText, trendText } from './tests';
 import { UWC_AGE_DAYS } from '../import/curated';
-import { chiSquareP, linearFit, mean, median, quantile, tTestP } from '#lib/stats';
-import { naturalSpline } from './glm';
+import { chiSquareP, linearFit, mean, median, quantile, tTestP, wilson } from '#lib/stats';
+import { invertSpd, naturalSpline } from './glm';
 import { fitBinomialGlmm } from './glmm';
 import { num, pValue } from '#lib/format';
 
@@ -269,6 +269,18 @@ export function uwcBirthdays(d: Pick<Dataset, 'captures' | 'individuals'>) {
 	return out;
 }
 
+/** First day each shark was taken to the lab (arrival, else release): later captures aren't wild. */
+function labStarts(d: Pick<Dataset, 'labSharks'>) {
+	const out = new Map<string, string>();
+	for (const l of d.labSharks) {
+		const at = l.arrivalDate ?? l.releaseDate;
+		if (!l.individualId || !at) continue;
+		const prev = out.get(l.individualId);
+		if (!prev || at < prev) out.set(l.individualId, at);
+	}
+	return out;
+}
+
 /**
  * Length against estimated age (#196): blacktips whose birthday was scored at UWC 1–3 (a healed
  * wound only bounds it), every measured field capture of them before any lab stay. The straight
@@ -280,13 +292,7 @@ export function uwcBirthdays(d: Pick<Dataset, 'captures' | 'individuals'>) {
  */
 export function growthFromBirth(d: Pick<Dataset, 'captures' | 'individuals' | 'labSharks'>) {
 	const born = uwcBirthdays(d);
-	const labFrom = new Map<string, string>();
-	for (const l of d.labSharks) {
-		const at = l.arrivalDate ?? l.releaseDate;
-		if (!l.individualId || !at) continue;
-		const prev = labFrom.get(l.individualId);
-		if (!prev || at < prev) labFrom.set(l.individualId, at);
-	}
+	const labFrom = labStarts(d);
 	const byShark = new Map<string, Dataset['captures']>();
 	for (const c of d.captures) {
 		if (c.species !== 'Cm' || !c.individualId || !born.has(c.individualId) || !c.date) continue;
@@ -549,5 +555,195 @@ export function birthTimingSst(d: Dataset) {
 		// 'earlier' or 'later' births in warmer years when p < 0.05, 'none' otherwise.
 		link: !f ? null : f.p >= 0.05 ? 'none' : f.slope < 0 ? 'earlier' : 'later',
 		stats: fitText(xy, 'days per °C')
+	};
+}
+
+/** Ordinary least squares with standard errors; null if X'X is singular or no residual df. */
+function fitOls(y: number[], X: number[][]) {
+	const n = y.length;
+	const p = X[0]?.length ?? 0;
+	if (!p || n <= p) return null;
+	const xtx = Array.from({ length: p }, (_, i) =>
+		Array.from({ length: p }, (_, j) => X.reduce((a, r) => a + r[i] * r[j], 0))
+	);
+	const inv = invertSpd(xtx);
+	if (!inv) return null;
+	const xty = Array.from({ length: p }, (_, i) => X.reduce((a, r, k) => a + r[i] * y[k], 0));
+	const beta = inv.map((row) => row.reduce((a, v, j) => a + v * xty[j], 0));
+	const rss = y.reduce((a, v, k) => a + (v - X[k].reduce((b, x, j) => b + x * beta[j], 0)) ** 2, 0);
+	const df = n - p;
+	return { beta, se: inv.map((r, i) => Math.sqrt((rss / df) * r[i])), df };
+}
+
+/** Days after the birthday capture in which "seen again" is counted. */
+export const SEEN_WINDOW = 30;
+/** Seasons and nurseries need this many pups to get their own term; smaller ones are left out. */
+export const TIMING_MIN_LEVEL = 10;
+/** Shortest gap between the two captures of a growth pair. */
+const GROWTH_MIN_DAYS = 7;
+
+/**
+ * Does birth timing matter? (#196, idea E) For blacktips whose birthday was scored at UWC 1–3,
+ * from the capture that scored it:
+ * - growth: mm/day to the next field capture that season, at least 7 days later and before any
+ *   lab stay, regressed on birth day with season and nursery held fixed (least squares);
+ * - seen again: caught again (any nursery, any later day) within 30 days, only for pups whose
+ *   nursery still had a gillnet set at least 30 days after that capture and that weren't taken
+ *   to the lab in the window, by logistic regression on birth day with log(1 + gillnet sets at
+ *   that nursery in the window), season and nursery held fixed. A late-born pup is also caught
+ *   late, with less of the season left, which is why the window and its effort are fixed.
+ * Birth day is continuous in both tests (per 30 days); early/peak/late groups are display only.
+ * The specification was fixed before looking at results; both are reported whatever they show.
+ */
+export function birthTimingEffects(
+	d: Pick<Dataset, 'captures' | 'individuals' | 'labSharks' | 'sets'>
+) {
+	const born = uwcBirthdays(d);
+	const lab = labStarts(d);
+	const field = new Map<string, Dataset['captures']>();
+	for (const c of d.captures) {
+		if (c.kind !== 'field' || !c.date || !c.individualId || !born.has(c.individualId)) continue;
+		const l = field.get(c.individualId);
+		if (l) l.push(c);
+		else field.set(c.individualId, [c]);
+	}
+	const nets = d.sets.filter((s) => s.gear === 'Gillnet' && s.date && s.siteId);
+	const timings: BirthTiming[] = ['early', 'peak', 'late'];
+
+	type Row = {
+		y: number;
+		x: number;
+		season: string;
+		site: string;
+		timing: BirthTiming;
+		e?: number;
+	};
+	const growth: Row[] = [];
+	const seen: Row[] = [];
+	let notFollowed = 0;
+	for (const [id, { birthday, from }] of born) {
+		if (from.kind !== 'field' || !from.date || !from.siteId) continue;
+		const x = birthDay({ birthday, season: from.season }) / 30;
+		const timing = birthTiming(birthday);
+		const labAt = lab.get(id);
+		const later = (field.get(id) ?? [])
+			.filter(
+				(c) => c.season === from.season && c.date! > from.date! && !(labAt && c.date! >= labAt)
+			)
+			.sort((a, b) => a.date!.localeCompare(b.date!));
+		const base = { x, season: from.season, site: from.siteId, timing };
+
+		const next = later.find((c) => daysBetween(from.date!, c.date!) >= GROWTH_MIN_DAYS);
+		if (next && from.tlMm != null && next.tlMm != null) {
+			const rate = (next.tlMm - from.tlMm) / daysBetween(from.date!, next.date!);
+			if (rate > -1 && rate < 3) growth.push({ ...base, y: rate });
+		}
+
+		const end = new Date(Date.parse(from.date) + SEEN_WINDOW * 864e5).toISOString().slice(0, 10);
+		const followed = nets.some(
+			(s) => s.season === from.season && s.siteId === from.siteId && s.date! >= end
+		);
+		if (!followed || (labAt && labAt > from.date && labAt <= end)) {
+			notFollowed++;
+			continue;
+		}
+		const sets = nets.filter(
+			(s) => s.siteId === from.siteId && s.date! > from.date! && s.date! <= end
+		).length;
+		seen.push({ ...base, y: later.some((c) => c.date! <= end) ? 1 : 0, e: Math.log1p(sets) });
+	}
+
+	// Season and nursery as effect-coded fixed effects, levels with enough pups only.
+	const design = (rows: Row[], extra: (r: Row) => number[]) => {
+		const keep = (key: 'season' | 'site') => {
+			const n = new Map<string, number>();
+			for (const r of rows) n.set(r[key], (n.get(r[key]) ?? 0) + 1);
+			return [...n]
+				.filter(([, k]) => k >= TIMING_MIN_LEVEL)
+				.map(([l]) => l)
+				.sort();
+		};
+		const seasons = keep('season');
+		const sites = keep('site');
+		const used = rows.filter((r) => seasons.includes(r.season) && sites.includes(r.site));
+		const X = used.map((r) => [
+			1,
+			...extra(r),
+			...(seasons.length > 1 ? effectCode(seasons, r.season) : []),
+			...(sites.length > 1 ? effectCode(sites, r.site) : [])
+		]);
+		return { used, X, dropped: rows.length - used.length };
+	};
+
+	const g = design(growth, (r) => [r.x]);
+	const gFit = g.used.length
+		? fitOls(
+				g.used.map((r) => r.y),
+				g.X
+			)
+		: null;
+	const gSlope = gFit ? gFit.beta[1] : null;
+	const gSe = gFit ? gFit.se[1] : null;
+	const gP = gFit && gSe ? tTestP(gSlope! / gSe, gFit.df) : null;
+
+	const s = design(seen, (r) => [r.x, r.e!]);
+	const sy = s.used.map((r) => r.y);
+	const sFit = s.used.length ? fitBinomialGlmm(sy, s.X, []) : null;
+	const sNull = s.used.length
+		? fitBinomialGlmm(
+				sy,
+				s.X.map((r) => [r[0], ...r.slice(2)]),
+				[]
+			)
+		: null;
+	const sLr = sFit && sNull ? Math.max(0, 2 * (sFit.loglik - sNull.loglik)) : null;
+	const sP = sLr != null ? chiSquareP(sLr, 1) : null;
+	const sB = sFit?.beta[1] ?? null;
+	const sSe = sFit?.betaSe[1] ?? null;
+
+	const label = (t: BirthTiming) => TIMING_LABEL[t];
+	return {
+		growth: {
+			n: g.used.length,
+			dropped: g.dropped,
+			boxes: timings.map((t) => ({
+				name: label(t),
+				stats: boxOf(g.used.filter((r) => r.timing === t).map((r) => r.y))
+			})),
+			perMonth: round(gSlope, 3),
+			lo: gSlope != null && gSe != null ? round(gSlope - 1.96 * gSe, 3) : null,
+			hi: gSlope != null && gSe != null ? round(gSlope + 1.96 * gSe, 3) : null,
+			p: gP,
+			stats: gFit
+				? `Least squares with season and nursery held fixed: ${gSlope! >= 0 ? '+' : ''}${num(gSlope, 3)} mm/day per 30 days later birth (95% CI ${num(gSlope! - 1.96 * gSe!, 3)} to ${num(gSlope! + 1.96 * gSe!, 3)}), t(${gFit.df}) = ${num(gSlope! / gSe!, 2)}, ${pValue(gP)} (n = ${g.used.length} pups).`
+				: null
+		},
+		seen: {
+			n: s.used.length,
+			dropped: s.dropped,
+			notFollowed,
+			window: SEEN_WINDOW,
+			groups: timings.map((t) => {
+				const rows = s.used.filter((r) => r.timing === t);
+				const k = rows.filter((r) => r.y === 1).length;
+				const w = wilson(k, rows.length);
+				return {
+					name: label(t),
+					n: rows.length,
+					seen: k,
+					share: round(w?.p, 3),
+					lo: round(w?.lo, 3),
+					hi: round(w?.hi, 3)
+				};
+			}),
+			oddsRatio: sB != null ? round(Math.exp(sB), 2) : null,
+			lo: sB != null && sSe != null ? round(Math.exp(sB - 1.96 * sSe), 2) : null,
+			hi: sB != null && sSe != null ? round(Math.exp(sB + 1.96 * sSe), 2) : null,
+			p: sP,
+			stats:
+				sFit && sNull && sLr != null && sB != null && sSe != null
+					? `Logistic regression with gillnet sets in the window, season and nursery held fixed: odds ratio ${num(Math.exp(sB), 2)} per 30 days later birth (95% CI ${num(Math.exp(sB - 1.96 * sSe), 2)} to ${num(Math.exp(sB + 1.96 * sSe), 2)}), likelihood-ratio χ²(1) = ${num(sLr, 2)}, ${pValue(sP)} (n = ${s.used.length} pups).`
+					: null
+		}
 	};
 }

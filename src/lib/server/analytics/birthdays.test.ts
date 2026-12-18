@@ -4,6 +4,7 @@ import {
 	AGE_FIRST_MIN,
 	FROM_BIRTH_GROUPS,
 	ageAtFirstCapture,
+	birthTimingEffects,
 	gestationSst,
 	RECRUIT_FIRST_DAY,
 	growthFromBirth,
@@ -209,5 +210,53 @@ describe('uwcBirthdays', () => {
 		expect([...out.keys()]).toEqual(['A']);
 		expect(out.get('A')!.birthday).toBe('2022-10-26');
 		expect(out.get('A')!.from.date).toBe('2022-11-01');
+	});
+});
+
+describe('birthTimingEffects', () => {
+	it('fits growth on birth day and counts pups seen again only where followed up', () => {
+		const day = (start: string, n: number) =>
+			new Date(Date.parse(start) + n * 864e5).toISOString().slice(0, 10);
+		const individuals: unknown[] = [];
+		const captures: unknown[] = [];
+		const site = { siteId: 'x' };
+		// 24 pups born a week apart from 25 Sep; every other one recaptured 10 days later, growing
+		// 0.3 mm/day plus 0.1 per 30 days of later birth (± 0.02 so the fit has residuals).
+		for (let i = 0; i < 24; i++) {
+			const id = `P${i}`;
+			const first = day('2022-10-01', 7 * i);
+			const b = day(first, -6);
+			individuals.push({ id, birthday: b });
+			captures.push(cap(id, first, 1, { ...site, birthday: b, tlMm: 550 }));
+			if (i % 2 === 0) {
+				const x = (Date.parse(b) - Date.parse('2022-08-01')) / 864e5 / 30;
+				const rate = 0.3 + 0.1 * x + (i % 4 === 0 ? 0.02 : -0.02);
+				captures.push(cap(id, day(first, 10), null, { ...site, tlMm: 550 + 10 * rate }));
+			}
+		}
+		// Caught within 30 days of the last set (30 Mar): not followed up, like pups 22 and 23.
+		individuals.push({ id: 'Late', birthday: '2023-03-20' });
+		captures.push(cap('Late', '2023-03-26', 1, { ...site, birthday: '2023-03-20', tlMm: 550 }));
+		// Taken to the lab within the window.
+		individuals.push({ id: 'Lab', birthday: '2022-10-04' });
+		captures.push(cap('Lab', '2022-10-10', 1, { ...site, birthday: '2022-10-04', tlMm: 550 }));
+		const sets = Array.from({ length: 37 }, (_, k) => ({
+			season: '2022-2023',
+			siteId: 'x',
+			date: day('2022-10-01', 5 * k),
+			gear: 'Gillnet'
+		}));
+		const d = {
+			individuals,
+			captures,
+			sets,
+			labSharks: [{ individualId: 'Lab', arrivalDate: '2022-10-15', releaseDate: null }]
+		} as unknown as Dataset;
+		const r = birthTimingEffects(d);
+		expect(r.growth.n).toBe(12);
+		expect(r.growth.perMonth).toBeCloseTo(0.1, 1);
+		expect(r.seen.notFollowed).toBe(4);
+		expect(r.seen.n).toBe(22);
+		expect(r.seen.groups.reduce((a, g) => a + g.seen, 0)).toBe(11);
 	});
 });

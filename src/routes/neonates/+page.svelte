@@ -17,6 +17,7 @@
 	};
 	const withWindow = $derived(data.window.filter((w) => w.n >= 5));
 	const b = $derived(data.birthdays);
+	const te = $derived(data.timingEffects);
 	const r = $derived(data.uwcRecap);
 	const rc = $derived(data.recruit);
 	const af = $derived(data.ageFirst);
@@ -401,6 +402,47 @@
 					yFormat={(v) => num(v, 2)}
 				/>
 			</ChartCard>
+			{#if te.growth.boxes.filter((x) => x.stats && x.stats.n >= 10).length > 1}
+				<ChartCard
+					title="Growth and birth timing"
+					subtitle="Blacktip growth (mm/day) from the capture that scored the birthday (UWC 1–3) to the next one that season, at least 7 days later"
+					note={`Tested on birth day, not the three groups.${te.growth.dropped ? ` ${num(te.growth.dropped)} pups from seasons or nurseries with fewer than 10 are left out.` : ''} Late-born pups are also caught later in the season, so birth timing and the time of year move together.`}
+					stats={te.growth.stats}
+				>
+					<BoxPlot
+						boxes={te.growth.boxes
+							.filter((x) => x.stats && x.stats.n >= 10)
+							.map((x) => ({ ...x, stats: x.stats!, color: SPECIES.Cm.color }))}
+						yLabel="mm/day"
+						yFormat={(v) => num(v, 2)}
+					/>
+				</ChartCard>
+			{/if}
+			{#if te.seen.groups.filter((g) => g.n >= 10).length > 1}
+				<ChartCard
+					title="Seen again and birth timing"
+					subtitle={`Share of blacktip pups caught again within ${te.seen.window} days of the capture that scored their birthday (UWC 1–3). Whiskers: 95% Wilson interval.`}
+					note={`Only pups whose nursery was still being netted ${te.seen.window} days later and that weren't taken to the lab in that time (${num(te.seen.notFollowed)} left out), so late-born pups aren't counted as missed after fieldwork ended. Being seen again depends on survival, staying in the nursery and being caught, so it is not a survival rate.${te.seen.dropped ? ` ${num(te.seen.dropped)} more from seasons or nurseries with fewer than 10 pups are left out.` : ''}`}
+					stats={te.seen.stats}
+				>
+					<BarChart
+						categories={te.seen.groups
+							.filter((g) => g.n >= 10)
+							.map((g) => `${g.name} (n = ${num(g.n)})`)}
+						series={[
+							{
+								name: 'Seen again',
+								color: SPECIES.Cm.color,
+								values: te.seen.groups.filter((g) => g.n >= 10).map((g) => g.share)
+							}
+						]}
+						errors={te.seen.groups
+							.filter((g) => g.n >= 10)
+							.map((g) => (g.lo != null && g.hi != null ? [g.lo, g.hi] : null))}
+						valueFormat={(v) => pct(v)}
+					/>
+				</ChartCard>
+			{/if}
 		</section>
 	{/if}
 </div>
