@@ -150,9 +150,10 @@
 				? `, last seen ${date(ind.lastDate)}`
 				: ''}
 			{#if ind.tags.length > 1}· tags {ind.tags.join(', ')}{/if}
-			{#if ind.birthday}· born {data.birthdayAtLatest ? 'on or before' : 'about'}
-				{date(ind.birthday)}
-				<span class="muted small">(estimated from the umbilical wound)</span>{/if}
+			{#if data.healedOn}· at least about a month old on {date(data.healedOn)}
+				<span class="muted small">(umbilical wound already healed)</span>
+			{:else if ind.birthday}· born about {date(ind.birthday)}
+				<span class="muted small">(estimated from the umbilical wound, ± 1–2 weeks)</span>{/if}
 		</p>
 		{#if ind.conflict}
 			<p class="callout small">

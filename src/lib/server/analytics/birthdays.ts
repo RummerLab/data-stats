@@ -59,8 +59,9 @@ export function birthdays(d: Dataset) {
 			tl: c.tlMm
 		});
 	}
-	// A healed wound (UWC 4) only says "at least 36 days old": its birthday is the latest possible
-	// one and tracks when nets went out, so birth timing uses sharks first scored at UWC 1–3.
+	// A healed wound (UWC 4) only says "at least about a month old" (some pups reach it in three
+	// weeks, #196), so its birthday mostly tracks when nets went out: birth timing uses sharks
+	// first scored at UWC 1–3.
 	const all = [...born.values()];
 	const rows = all.filter((r) => r.uwc != null && r.uwc <= 3);
 	const seasons = [...new Set(rows.map((r) => r.season))].sort();

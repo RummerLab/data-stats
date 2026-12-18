@@ -199,10 +199,11 @@
 				The lab's curated blacktip dataset scores the umbilical wound class (UWC 1–4) at each
 				capture and back-calculates a birthday from it: about 6, 18, 30 and 36 days before capture
 				for classes 1 to 4 (Debaere et al. 2023). Recaptured pups that don't fit the model keep the
-				birthday from their earliest capture. These are estimates, one per shark. A healed wound
-				(UWC 4) only says a pup is at least 36 days old, so the {num(b.nHealed)} sharks first scored at
-				UWC 4 are left out of the charts below: they use the {num(b.n)} blacktips first scored at UWC
-				1–3, from {season(b.firstSeason ?? '')} to {season(b.lastSeason ?? '')}.
+				birthday from their earliest capture. These are estimates, good to about one to two weeks
+				for a single shark, one per shark. A healed wound (UWC 4) only says a pup is at least about
+				a month old (recaptures show some get there in three weeks), so the {num(b.nHealed)} sharks first
+				scored at UWC 4 are left out of the charts below: they use the {num(b.n)} blacktips first scored
+				at UWC 1–3, from {season(b.firstSeason ?? '')} to {season(b.lastSeason ?? '')}.
 			</p>
 		{:else}
 			<p class="muted">
