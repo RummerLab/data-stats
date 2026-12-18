@@ -193,13 +193,23 @@
 	{#if data.acrossSeasons.length}
 		<section class="section card">
 			<h2 class="h">Sharks seen again in a later season</h2>
+			<p class="muted small">
+				Est. age later: days from the estimated birthday to the later capture, only where the
+				birthday comes from an unhealed umbilical wound (UWC 1–3, good to about ±1–2 weeks); blank
+				otherwise. Check: the captures disagree (sex, species or a shrinking length), so they may be
+				two sharks sharing a tag; listed on the Data quality page.
+			</p>
 			<DataTable
 				columns={[
 					{ key: 'id', label: 'Shark', href: 'href' },
 					{ key: 'species', label: 'Species' },
+					{ key: 'siteA', label: 'Nursery first' },
+					{ key: 'siteB', label: 'Nursery later' },
 					{ key: 'tl0', label: 'TL first (mm)', num: true },
 					{ key: 'days', label: 'Days apart', num: true },
-					{ key: 'rate', label: 'mm/day', num: true, dp: 3 }
+					{ key: 'age', label: 'Est. age later (days)', num: true },
+					{ key: 'rate', label: 'mm/day', num: true, dp: 3 },
+					{ key: 'check', label: 'Check' }
 				]}
 				rows={data.acrossSeasons.map((r) => ({
 					...r,

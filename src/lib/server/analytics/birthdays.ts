@@ -248,6 +248,28 @@ export const FROM_BIRTH_GROUPS = {
 } as const;
 
 /**
+ * Blacktip birthdays that rest on an unhealed wound: the earliest capture carrying the shark's
+ * birthday was scored UWC 1–3 (UWC 4 only bounds it). Sharks with an identity conflict are left
+ * out. Shark id → { birthday, capture id it was scored at }.
+ */
+export function uwcBirthdays(d: Pick<Dataset, 'captures' | 'individuals'>) {
+	const birthday = new Map(
+		d.individuals.filter((i) => i.birthday && !i.conflict).map((i) => [i.id, i.birthday!])
+	);
+	const src = new Map<string, Dataset['captures'][number]>();
+	for (const c of d.captures) {
+		const b = c.individualId ? birthday.get(c.individualId) : undefined;
+		if (c.species !== 'Cm' || !b || c.birthday !== b || !c.date) continue;
+		const prev = src.get(c.individualId!);
+		if (!prev || c.date < prev.date!) src.set(c.individualId!, c);
+	}
+	const out = new Map<string, { birthday: string; from: Dataset['captures'][number] }>();
+	for (const [id, c] of src)
+		if (c.uwc != null && c.uwc <= 3) out.set(id, { birthday: birthday.get(id)!, from: c });
+	return out;
+}
+
+/**
  * Length against estimated age (#196): blacktips whose birthday was scored at UWC 1–3 (a healed
  * wound only bounds it), every measured field capture of them before any lab stay. The straight
  * line's slope comes from repeat captures of the same pup only (pup as a fixed effect): pooled
@@ -257,9 +279,7 @@ export const FROM_BIRTH_GROUPS = {
  * no class) is left out and counted.
  */
 export function growthFromBirth(d: Pick<Dataset, 'captures' | 'individuals' | 'labSharks'>) {
-	const birthday = new Map(
-		d.individuals.filter((i) => i.birthday && !i.conflict).map((i) => [i.id, i.birthday!])
-	);
+	const born = uwcBirthdays(d);
 	const labFrom = new Map<string, string>();
 	for (const l of d.labSharks) {
 		const at = l.arrivalDate ?? l.releaseDate;
@@ -269,7 +289,7 @@ export function growthFromBirth(d: Pick<Dataset, 'captures' | 'individuals' | 'l
 	}
 	const byShark = new Map<string, Dataset['captures']>();
 	for (const c of d.captures) {
-		if (c.species !== 'Cm' || !c.individualId || !birthday.has(c.individualId) || !c.date) continue;
+		if (c.species !== 'Cm' || !c.individualId || !born.has(c.individualId) || !c.date) continue;
 		const l = byShark.get(c.individualId);
 		if (l) l.push(c);
 		else byShark.set(c.individualId, [c]);
@@ -280,9 +300,7 @@ export function growthFromBirth(d: Pick<Dataset, 'captures' | 'individuals' | 'l
 	const later = new Set<string>();
 	for (const [id, list] of byShark) {
 		list.sort((x, y) => x.date!.localeCompare(y.date!));
-		const b = birthday.get(id)!;
-		const src = list.find((c) => c.birthday === b);
-		if (!src || src.uwc == null || src.uwc > 3) continue;
+		const { birthday: b, from: src } = born.get(id)!;
 		const lab = labFrom.get(id);
 		for (const c of list) {
 			if (c.kind !== 'field' || c.tlMm == null || (lab && c.date! >= lab)) continue;

@@ -8,7 +8,8 @@ import {
 	RECRUIT_FIRST_DAY,
 	growthFromBirth,
 	recruitment,
-	uwcAtRecapture
+	uwcAtRecapture,
+	uwcBirthdays
 } from './birthdays';
 
 const cap = (individualId: string, date: string, uwc: number | null, extra = {}) =>
@@ -182,5 +183,31 @@ describe('gestationSst', () => {
 			{ date: '2022-10-01', oisst: 40, crwSst: null } // the season has started
 		] as unknown as Dataset['ocean'];
 		expect(gestationSst({ ocean }, '2022-2023')).toBe(27);
+	});
+});
+
+describe('uwcBirthdays', () => {
+	it('keeps birthdays scored at UWC 1–3 on the earliest capture carrying them', () => {
+		const d = {
+			individuals: [
+				{ id: 'A', birthday: '2022-10-26' },
+				{ id: 'B', birthday: '2022-09-26' },
+				{ id: 'C', birthday: '2022-10-26', conflict: 'sex' },
+				{ id: 'D', birthday: null }
+			],
+			captures: [
+				// A: birthday from UWC 1; a later UWC 4 capture with the same birthday doesn't change it.
+				cap('A', '2022-12-01', 4, { birthday: '2022-10-26' }),
+				cap('A', '2022-11-01', 1, { birthday: '2022-10-26' }),
+				// B: birthday from a healed wound only bounds it.
+				cap('B', '2022-11-01', 4, { birthday: '2022-09-26' }),
+				cap('C', '2022-11-01', 1, { birthday: '2022-10-26' }),
+				cap('D', '2022-11-01', 1)
+			]
+		} as unknown as Dataset;
+		const out = uwcBirthdays(d);
+		expect([...out.keys()]).toEqual(['A']);
+		expect(out.get('A')!.birthday).toBe('2022-10-26');
+		expect(out.get('A')!.from.date).toBe('2022-11-01');
 	});
 });

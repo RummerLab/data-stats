@@ -47,7 +47,7 @@ src/lib/server/analytics common.ts (CPUE, Fulton's K, recapture pairs…) · env
                          findings.ts (live findings) · insitu.ts (logger temperature summaries)
                          population.ts (Schnabel abundance, von Bertalanffy growth)
                          diet.ts (gastric lavage: fullness, prey groups)
-                         birthdays.ts (estimated birthdays, UWC, birth timing, UWC at recapture, growth from birth, recruitment curve, age at first capture, birth timing vs gestation SST)
+                         birthdays.ts (estimated birthdays, uwcBirthdays, UWC, birth timing, UWC at recapture, growth from birth, recruitment curve, age at first capture, birth timing vs gestation SST)
                          events.ts (cyclones and heavy-rain days vs catches)
                          glm.ts (NB/Poisson GLM, splines) · catchModel.ts (joint catch model)
                          glmm.ts (binomial mixed model, crossed random intercepts) · sex.ts
