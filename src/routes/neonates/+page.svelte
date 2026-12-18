@@ -324,7 +324,7 @@
 				<ChartCard
 					title="Size at birth and sea temperature during pregnancy"
 					papers={['debaere2023umbilicus']}
-					subtitle={`Mean estimated length at birth per season (UWC 1–3, ≥ 10 pups) against mean SST from December to September before the season`}
+					subtitle="Mean estimated length at birth per season (UWC 1–3, ≥ 10 pups) against mean SST from December to September before the season"
 					note={`Length at birth = TL at the capture that scored the birthday minus ${num(bs.rate, 2)} mm/day (the within-pup growth rate on the Growth page) times the estimated age, so it is a back-calculation, not a measurement. ${bs.link === 'none' ? 'No detectable link.' : bs.link === 'larger' ? 'Larger newborns after warmer pregnancies.' : 'Smaller newborns after warmer pregnancies.'} The seasons span ${num(Math.max(...bs.points.map((p) => p.sst)) - Math.min(...bs.points.map((p) => p.sst)), 1)} °C (${num(Math.min(...bs.points.map((p) => p.sst)), 1)}–${num(Math.max(...bs.points.map((p) => p.sst)), 1)} °C), so this can't speak to larger differences.${bs.uwc1.stats ? ` UWC 1 pups only (about 6 days old, little back-calculation): ${bs.uwc1.stats}` : ''}`}
 					stats={bs.stats}
 				>
