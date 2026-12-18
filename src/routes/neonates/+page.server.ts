@@ -1,6 +1,6 @@
 import { memo } from '#lib/server/data';
 import { scarTransitions } from '#lib/server/analytics/scarTransitions';
-import { birthdays, uwcAtRecapture } from '#lib/server/analytics/birthdays';
+import { birthdays, recruitment, uwcAtRecapture } from '#lib/server/analytics/birthdays';
 import {
 	fieldCaptures,
 	firstPerSeason,
@@ -186,6 +186,7 @@ export const load: PageServerLoad = () =>
 			scarTransitions: scarTransitions(d),
 			birthdays: birthdays(d),
 			uwcRecap: uwcAtRecapture(d),
+			recruit: recruitment(d),
 			stats,
 			weeks,
 			openCm: openShare('Cm'),

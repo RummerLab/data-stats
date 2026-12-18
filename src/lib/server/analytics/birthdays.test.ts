@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Dataset } from '../data';
-import { FROM_BIRTH_GROUPS, growthFromBirth, uwcAtRecapture } from './birthdays';
+import {
+	FROM_BIRTH_GROUPS,
+	RECRUIT_FIRST_DAY,
+	growthFromBirth,
+	recruitment,
+	uwcAtRecapture
+} from './birthdays';
 
 const cap = (individualId: string, date: string, uwc: number | null, extra = {}) =>
 	({
@@ -96,5 +102,30 @@ describe('growthFromBirth', () => {
 		// Intercept averages length minus growth over every capture: (560−2 + 570−12 + 580−22 + 590−10) / 4.
 		expect(g.birthTl).toBe(564);
 		expect(g.line).toHaveLength(2);
+	});
+});
+
+describe('recruitment', () => {
+	it('shares wound classes among first captures per fortnight', () => {
+		// 1 Aug + 42 days = 12 Sep 2022: the first fortnight.
+		const day = (n: number) =>
+			new Date(Date.UTC(2022, 7, 1 + RECRUIT_FIRST_DAY + n)).toISOString().slice(0, 10);
+		const caps = [
+			// Eight new pups at UWC 1 and two at UWC 4 in the first fortnight.
+			...Array.from({ length: 8 }, (_, i) => cap(`P${i}`, day(i), 1)),
+			cap('Q0', day(1), 4),
+			cap('Q1', day(2), 4),
+			// A recapture of P0 is not a new shark.
+			cap('P0', day(10), 2),
+			// R's first capture has no class, so its later scored capture doesn't count as new.
+			cap('R', day(0), null),
+			cap('R', day(5), 1),
+			// Lemons and the next fortnight with too few sharks are ignored.
+			cap('L', day(3), 1, { species: 'Na' }),
+			cap('S', day(20), 1)
+		] as Dataset['captures'];
+		const r = recruitment({ captures: caps } as Pick<Dataset, 'captures'>);
+		expect(r.n).toBe(11);
+		expect(r.bins).toEqual([{ day: RECRUIT_FIRST_DAY, n: 10, share: [0.8, 0, 0, 0.2] }]);
 	});
 });

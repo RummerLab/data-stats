@@ -46,7 +46,7 @@ src/lib/server/analytics common.ts (CPUE, Fulton's K, recapture pairs…) · env
                          findings.ts (live findings) · insitu.ts (logger temperature summaries)
                          population.ts (Schnabel abundance, von Bertalanffy growth)
                          diet.ts (gastric lavage: fullness, prey groups)
-                         birthdays.ts (estimated birthdays, UWC, birth timing, UWC at recapture, growth from birth)
+                         birthdays.ts (estimated birthdays, UWC, birth timing, UWC at recapture, growth from birth, recruitment curve)
                          events.ts (cyclones and heavy-rain days vs catches)
                          glm.ts (NB/Poisson GLM, splines) · catchModel.ts (joint catch model)
                          glmm.ts (binomial mixed model, crossed random intercepts) · sex.ts
@@ -170,6 +170,7 @@ samples/fixture/         synthetic workbooks for tests/CI (committed)
 - Cleaned values that disagree with the season log (sex, nursery, date, TL > 5 mm) and curated codes that span several tag-linked sharks are logged, not applied: the season log stays the source. Whether cleaned values should override is an open question for the lab.
 - UWC 1–4 is the Debaere et al. (2023) class, stored apart from the three-level `umbilical` that /neonates, `scarTransitions` and `isNeonate` use. Birthday = capture date − 6/18/30/36 days for UWC 1–4. UWC 4 (healed) only means "at least about a month old" (43% of birthdays on the real data): birth-timing charts use sharks first scored at UWC 1–3, and shark pages show no birthday for it, only "at least about a month old on <capture date>". Our recaptures (#196) agree with the class ages on average (half reach UWC 3 by ~22 d, UWC 4 by ~31 d) but a single capture dates a birthday to ±1–2 weeks, and some pups reach UWC 4 by ~3 weeks, so never present a UWC 4 birthday as a bound. Recaptures that don't fit keep their earliest capture's birthday (`birthday_from_uwc` = 0). Label birthdays as estimates on the site. A shark's birthday is its earliest capture's.
 - Growth from birth (/growth, `growthFromBirth`) uses pups whose birthday was scored at UWC 1–3. Its slope is fitted within pups (pup as a fixed effect): pooled over pups, length against age mostly measures size differences between pups and moved from 0.31 to 0.52 mm/day with the age window, while the within-pup slope stayed at 0.58–0.61 (≈ the recapture-pair median). Keep it that way.
+- The recruitment curve (/neonates, `recruitment`) splits new blacktips per fortnight by UWC rather than plotting one "under a month" share: UWC ≤ 3 agrees with the open/healing scar column on 95% of first captures, so a single line would repeat the open-scar chart. The class split adds the UWC 1 (born within ~12 days) wave.
 - The body-condition file supersedes the recaps file (the largest file wins per season + code + date + capture number); rows only in the smaller file are noted.
 - The set log is the season logs' gillnet sets again, with 3-hour fills where times were missing. It is only a cross-check (one summary per season on /data-quality); its assumed hours are not used for CPUE.
 - `readWorkbook` skips worksheets over 64 MB of XML (`MAX_SHEET_BYTES`): the set log's `unique_16_15` sheet is 251 MB of empty formatted rows and cost ~650 MB RSS. Skipped sheets are listed on /data-quality.

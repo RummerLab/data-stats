@@ -7,7 +7,7 @@
  */
 import type { Dataset } from '../data';
 import { daysBetween } from '../import/normalize';
-import { round, siteName, boxOf, fulton } from './common';
+import { round, siteName, boxOf, fulton, firstPerSeason, seasonDay } from './common';
 import { groupsText, rankText, tableText, trendText } from './tests';
 import { UWC_AGE_DAYS } from '../import/curated';
 import { median, tTestP } from '#lib/stats';
@@ -353,6 +353,47 @@ export function growthFromBirth(d: Pick<Dataset, 'captures' | 'individuals' | 'l
 			: [],
 		stats: f
 			? `Within-pup slope ${f.slope >= 0 ? '+' : '−'}${num(Math.abs(f.slope), 2)} mm/day (95% CI ${num(f.slope - 1.96 * f.se, 2)} to ${num(f.slope + 1.96 * f.se, 2)}), t(${df}) = ${num(f.slope / f.se, 1)}, ${pValue(f.p)}, from ${num(nMulti)} captures of ${num(multi.length)} pups caught more than once.`
+			: null
+	};
+}
+
+/** Fortnights of the season (days from 1 August), mid-September to mid-March. */
+export const RECRUIT_FIRST_DAY = 42;
+export const RECRUIT_LAST_DAY = 224;
+export const RECRUIT_MIN = 10;
+
+/**
+ * Recruitment curve (#196): the wound class of blacktips caught for the first time in a season,
+ * per fortnight, all seasons with UWC together. UWC 1 means born within about the last 12 days,
+ * UWC 1–3 under about a month old. A first capture without a class is left out rather than
+ * replaced by a later one (that pup wasn't new then).
+ */
+export function recruitment(d: Pick<Dataset, 'captures'>) {
+	const first = firstPerSeason(
+		d.captures.filter((c) => c.kind === 'field' && c.species === 'Cm' && c.date)
+	).filter((c) => c.uwc != null);
+	const bins: { day: number; n: number; share: number[] }[] = [];
+	for (let day = RECRUIT_FIRST_DAY; day < RECRUIT_LAST_DAY; day += 14) {
+		const inBin = first.filter((c) => {
+			const s = seasonDay(c.date!);
+			return s >= day && s < day + 14;
+		});
+		if (inBin.length < RECRUIT_MIN) continue;
+		bins.push({
+			day,
+			n: inBin.length,
+			share: [1, 2, 3, 4].map((u) =>
+				round(inBin.filter((c) => c.uwc === u).length / inBin.length, 3)!
+			)
+		});
+	}
+	const rank = rankText(first.map((c) => [seasonDay(c.date!), c.uwc!]));
+	return {
+		n: first.length,
+		nSeasons: new Set(first.map((c) => c.season)).size,
+		bins,
+		stats: rank
+			? `Wound class at first capture against day of the season (one point per pup and season): ${rank}`
 			: null
 	};
 }

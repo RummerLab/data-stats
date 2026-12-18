@@ -18,6 +18,7 @@
 	const withWindow = $derived(data.window.filter((w) => w.n >= 5));
 	const b = $derived(data.birthdays);
 	const r = $derived(data.uwcRecap);
+	const rc = $derived(data.recruit);
 </script>
 
 <div class="container">
@@ -230,6 +231,36 @@
 					markers={b.medianDay != null ? [{ x: b.medianDay, label: 'Median' }] : []}
 				/>
 			</ChartCard>
+			{#if rc.bins.length}
+				<ChartCard
+					title="Recruitment curve"
+					papers={['debaere2023umbilicus']}
+					subtitle="Wound class of blacktips caught for the first time that season, by fortnight (all seasons with UWC together)"
+					note={`${num(rc.n)} first captures over ${rc.nSeasons} seasons; fortnights with ≥ 10 sharks, labelled by their first day. UWC 1 means born within about the last 12 days, UWC 1–3 under about a month old, so the lower three bands are this season's recruits. A first capture without a class is left out.`}
+					stats={rc.stats}
+				>
+					<BarChart
+						stacked
+						categories={rc.bins.map((x) => dayLabel(x.day))}
+						yLabel="Share of new blacktips"
+						valueFormat={(v) => pct(v)}
+						series={[
+							{
+								name: 'UWC 1 (fresh)',
+								color: 'var(--seq-2)',
+								values: rc.bins.map((x) => x.share[0])
+							},
+							{ name: 'UWC 2', color: 'var(--seq-3)', values: rc.bins.map((x) => x.share[1]) },
+							{ name: 'UWC 3', color: 'var(--seq-5)', values: rc.bins.map((x) => x.share[2]) },
+							{
+								name: 'UWC 4 (healed)',
+								color: 'var(--seq-7)',
+								values: rc.bins.map((x) => x.share[3])
+							}
+						]}
+					/>
+				</ChartCard>
+			{/if}
 			<ChartCard
 				title="Birth timing by season"
 				papers={['debaere2023umbilicus']}
