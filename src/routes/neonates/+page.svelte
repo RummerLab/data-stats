@@ -17,6 +17,7 @@
 	};
 	const withWindow = $derived(data.window.filter((w) => w.n >= 5));
 	const b = $derived(data.birthdays);
+	const r = $derived(data.uwcRecap);
 </script>
 
 <div class="container">
@@ -292,6 +293,27 @@
 					yFormat={(v) => num(v)}
 				/>
 			</ChartCard>
+			{#if r.n >= 10}
+				<ChartCard
+					title="Wound class at recapture"
+					papers={['debaere2023umbilicus']}
+					subtitle="Later captures of blacktip pups first caught at UWC 1 that season, by days since that capture"
+					note={`${num(r.n)} recaptures of ${num(r.pups)} pups, none after a lab stay. A UWC 1 pup is about 6 days old, so the class ages predict UWC 3 about ${r.expectUwc3} days and UWC 4 about ${r.expectUwc4} days later.`}
+					stats={r.stats}
+				>
+					<BarChart
+						stacked
+						categories={r.categories}
+						yLabel="Recaptures"
+						series={[
+							{ name: 'UWC 1 (fresh)', color: 'var(--seq-2)', values: r.counts[0] },
+							{ name: 'UWC 2', color: 'var(--seq-3)', values: r.counts[1] },
+							{ name: 'UWC 3', color: 'var(--seq-5)', values: r.counts[2] },
+							{ name: 'UWC 4 (healed)', color: 'var(--seq-7)', values: r.counts[3] }
+						]}
+					/>
+				</ChartCard>
+			{/if}
 			<ChartCard
 				title="Body condition and birth timing"
 				subtitle="Fulton's K of newborns (UWC 1–3) at the capture their birthday was scored from"
