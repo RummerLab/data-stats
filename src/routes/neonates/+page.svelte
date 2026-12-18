@@ -19,6 +19,7 @@
 	const b = $derived(data.birthdays);
 	const r = $derived(data.uwcRecap);
 	const rc = $derived(data.recruit);
+	const af = $derived(data.ageFirst);
 </script>
 
 <div class="container">
@@ -258,6 +259,27 @@
 								values: rc.bins.map((x) => x.share[3])
 							}
 						]}
+					/>
+				</ChartCard>
+			{/if}
+			{#if af.sites.length > 1}
+				<ChartCard
+					title="Age at first capture by nursery"
+					papers={['debaere2023umbilicus']}
+					subtitle="Estimated age of each blacktip at its first capture, from the wound class (nurseries with ≥ 30 new sharks, most caught at about 6 days first)"
+					note={`${num(af.n)} first captures of sharks not caught in an earlier season. A month or more (UWC 4) also holds older juveniles born the season before, so the test below only compares pups first caught under a month old. Nurseries were sampled in different seasons and weeks, and the age mix shifts through the season (see the recruitment curve), so read the bars with that in mind.`}
+					stats={af.stats}
+				>
+					<BarChart
+						stacked
+						horizontal
+						categories={af.sites.map((x) => `${x.name} (n = ${num(x.n)})`)}
+						valueFormat={(v) => pct(v)}
+						series={af.labels.map((name, i) => ({
+							name,
+							color: ['var(--seq-2)', 'var(--seq-3)', 'var(--seq-5)', 'var(--seq-7)'][i],
+							values: af.sites.map((x) => x.share[i])
+						}))}
 					/>
 				</ChartCard>
 			{/if}

@@ -10,7 +10,9 @@ import { daysBetween } from '../import/normalize';
 import { round, siteName, boxOf, fulton, firstPerSeason, seasonDay } from './common';
 import { groupsText, rankText, tableText, trendText } from './tests';
 import { UWC_AGE_DAYS } from '../import/curated';
-import { median, tTestP } from '#lib/stats';
+import { chiSquareP, median, quantile, tTestP } from '#lib/stats';
+import { naturalSpline } from './glm';
+import { fitBinomialGlmm } from './glmm';
 import { num, pValue } from '#lib/format';
 
 export type BirthTiming = 'early' | 'peak' | 'late';
@@ -395,5 +397,101 @@ export function recruitment(d: Pick<Dataset, 'captures'>) {
 		stats: rank
 			? `Wound class at first capture against day of the season (one point per pup and season): ${rank}`
 			: null
+	};
+}
+
+export const AGE_FIRST_MIN = 30;
+/** Age class at first capture, from the wound class (Debaere et al. 2023 ages). */
+export const AGE_FIRST_LABELS = [
+	'About 6 days (UWC 1)',
+	'About 18 days (UWC 2)',
+	'About 30 days (UWC 3)',
+	'A month or more (UWC 4)'
+];
+
+const effectCode = (levels: string[], v: string) =>
+	levels.slice(0, -1).map((l) => (v === levels[levels.length - 1] ? -1 : v === l ? 1 : 0));
+
+/**
+ * Age at first capture by nursery (#196): the wound class of each blacktip's first capture of the
+ * season, for sharks not caught in an earlier season. UWC 4 also holds older juveniles, so the
+ * test asks only about this season's newborns (first caught at UWC 1–3): is the share caught at
+ * UWC 1 (within about 12 days of birth) different between nurseries once season and day of the
+ * season are held fixed? Nurseries were sampled in different seasons and weeks, and the class
+ * mix shifts through the season. Logistic regression (`fitBinomialGlmm` with no random effects).
+ * Don't swap in a Poisson log-link fit: about 65% of these pups are UWC 1, where its variance
+ * overstates the binomial one about threefold (p = 0.13 against < 0.001 on the real data).
+ */
+export function ageAtFirstCapture(d: Dataset) {
+	const cm = d.captures
+		.filter((c) => c.kind === 'field' && c.species === 'Cm' && c.date && c.individualId)
+		.sort((a, b) => a.date!.localeCompare(b.date!));
+	const firstSeason = new Map<string, string>();
+	for (const c of cm)
+		if (!firstSeason.has(c.individualId!)) firstSeason.set(c.individualId!, c.season);
+	const first = firstPerSeason(cm).filter(
+		(c) => c.uwc != null && c.siteId && firstSeason.get(c.individualId!) === c.season
+	);
+	const perSite = new Map<string, typeof first>();
+	for (const c of first) {
+		const l = perSite.get(c.siteId!);
+		if (l) l.push(c);
+		else perSite.set(c.siteId!, [c]);
+	}
+	const sites = [...perSite.entries()]
+		.filter(([, l]) => l.length >= AGE_FIRST_MIN)
+		.map(([id, l]) => {
+			const counts = [1, 2, 3, 4].map((u) => l.filter((c) => c.uwc === u).length);
+			return {
+				id,
+				name: siteName(d, id),
+				n: l.length,
+				share: counts.map((k) => round(k / l.length, 3)!),
+				counts
+			};
+		})
+		.sort((a, b) => b.share[0] - a.share[0]);
+	const kept = new Set(sites.map((x) => x.id));
+
+	// Adjusted test among newborns (UWC 1–3) at the nurseries shown.
+	const rows = first.filter((c) => kept.has(c.siteId!) && c.uwc! <= 3);
+	let adjusted: { lr: number; df: number; p: number } | null = null;
+	const siteIds = [...new Set(rows.map((c) => c.siteId!))].sort();
+	const seasons = [...new Set(rows.map((c) => c.season))].sort();
+	const days = rows.map((c) => seasonDay(c.date!));
+	const knots = [0, 0.25, 0.5, 0.75, 1].map((q) => quantile(days, q)!);
+	if (siteIds.length > 1 && rows.length >= 30 && new Set(knots).size === knots.length) {
+		const spline = naturalSpline(knots);
+		const base = rows.map((c, i) => [
+			1,
+			...spline(days[i]),
+			...(seasons.length > 1 ? effectCode(seasons, c.season) : [])
+		]);
+		const y = rows.map((c) => (c.uwc === 1 ? 1 : 0));
+		const reduced = fitBinomialGlmm(y, base, []);
+		const full = fitBinomialGlmm(
+			y,
+			base.map((r, i) => [...r, ...effectCode(siteIds, rows[i].siteId!)]),
+			[]
+		);
+		if (reduced && full && reduced.converged && full.converged) {
+			const lr = Math.max(0, 2 * (full.loglik - reduced.loglik));
+			const df = siteIds.length - 1;
+			adjusted = { lr, df, p: chiSquareP(lr, df) };
+		}
+	}
+	const raw = tableText(
+		sites.map((x) => x.counts),
+		'nurseries in age at first capture'
+	);
+	const adj = adjusted
+		? `Among pups first caught under a month old (UWC 1–3, n = ${num(rows.length)}), the share caught at about 6 days old ${adjusted.p < 0.05 ? 'differs' : 'shows no detectable difference'} between nurseries with season and day of the season held fixed (likelihood-ratio χ²(${adjusted.df}) = ${num(adjusted.lr, 1)}, ${pValue(adjusted.p)}; logistic regression).`
+		: null;
+	return {
+		n: sites.reduce((a, x) => a + x.n, 0),
+		nNewborn: rows.length,
+		labels: AGE_FIRST_LABELS,
+		sites: sites.map(({ name, n, share }) => ({ name, n, share })),
+		stats: [raw, adj].filter(Boolean).join(' ') || null
 	};
 }

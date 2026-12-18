@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Dataset } from '../data';
 import {
+	AGE_FIRST_MIN,
 	FROM_BIRTH_GROUPS,
+	ageAtFirstCapture,
 	RECRUIT_FIRST_DAY,
 	growthFromBirth,
 	recruitment,
@@ -127,5 +129,44 @@ describe('recruitment', () => {
 		const r = recruitment({ captures: caps } as Pick<Dataset, 'captures'>);
 		expect(r.n).toBe(11);
 		expect(r.bins).toEqual([{ day: RECRUIT_FIRST_DAY, n: 10, share: [0.8, 0, 0, 0.2] }]);
+	});
+});
+
+describe('ageAtFirstCapture', () => {
+	it('shares age classes at first capture per nursery, new sharks only', () => {
+		const date = (i: number) =>
+			new Date(Date.UTC(2022, 9, 1 + (i % 60))).toISOString().slice(0, 10);
+		const caps = [
+			// X: 30 new pups, two in three at UWC 1, the rest at UWC 2.
+			...Array.from({ length: AGE_FIRST_MIN }, (_, i) =>
+				cap(`X${i}`, date(i * 2), i % 3 ? 1 : 2, { siteId: 'x' })
+			),
+			// Y: 30 new pups, one in five at UWC 1, the rest at UWC 3.
+			...Array.from({ length: AGE_FIRST_MIN }, (_, i) =>
+				cap(`Y${i}`, date(i * 2 + 1), i % 5 ? 3 : 1, { siteId: 'y' })
+			),
+			// A shark first caught the season before (no class then) is not new this season.
+			cap('Old', '2021-11-01', null, { siteId: 'y', season: '2021-2022' }),
+			cap('Old', '2022-11-01', 4, { siteId: 'y' }),
+			// Z has too few sharks to show.
+			cap('Z0', date(3), 1, { siteId: 'z' })
+		] as Dataset['captures'];
+		const d = {
+			captures: caps,
+			siteById: new Map([
+				['x', { name: 'Xnursery' }],
+				['y', { name: 'Ynursery' }]
+			])
+		} as unknown as Dataset;
+		const r = ageAtFirstCapture(d);
+		expect(r.sites.map((x) => [x.name, x.n, x.share])).toEqual([
+			['Xnursery', 30, [0.667, 0.333, 0, 0]],
+			['Ynursery', 30, [0.2, 0, 0.8, 0]]
+		]);
+		expect(r.n).toBe(60);
+		expect(r.nNewborn).toBe(60);
+		expect(r.stats).toMatch(
+			/differs between nurseries with season and day of the season held fixed/
+		);
 	});
 });
