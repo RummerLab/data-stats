@@ -8,9 +8,9 @@
 import type { Dataset } from '../data';
 import { daysBetween } from '../import/normalize';
 import { round, siteName, boxOf, fulton, firstPerSeason, seasonDay } from './common';
-import { groupsText, rankText, tableText, trendText } from './tests';
+import { fitText, groupsText, rankText, tableText, trendText } from './tests';
 import { UWC_AGE_DAYS } from '../import/curated';
-import { chiSquareP, median, quantile, tTestP } from '#lib/stats';
+import { chiSquareP, linearFit, mean, median, quantile, tTestP } from '#lib/stats';
 import { naturalSpline } from './glm';
 import { fitBinomialGlmm } from './glmm';
 import { num, pValue } from '#lib/format';
@@ -493,5 +493,43 @@ export function ageAtFirstCapture(d: Dataset) {
 		labels: AGE_FIRST_LABELS,
 		sites: sites.map(({ name, n, share }) => ({ name, n, share })),
 		stats: [raw, adj].filter(Boolean).join(' ') || null
+	};
+}
+
+/**
+ * Mean sea-surface temperature during pregnancy for pups born in a season: 1 December to
+ * 30 September before it (about a ten-month gestation). OISST, else Coral Reef Watch.
+ */
+export function gestationSst(d: Pick<Dataset, 'ocean'>, season: string) {
+	const y = Number(season.slice(0, 4));
+	return mean(
+		d.ocean
+			.filter((o) => o.date >= `${y - 1}-12-01` && o.date <= `${y}-09-30`)
+			.map((o) => o.oisst ?? o.crwSst)
+	);
+}
+
+/**
+ * Birth timing and sea temperature (#196): each season's median estimated birthday (pups first
+ * scored at UWC 1–3, seasons with ≥ 10) against mean SST during pregnancy. Few seasons and
+ * birthdays good to ± 1–2 weeks each: a hypothesis to test, not a finding.
+ */
+export function birthTimingSst(d: Dataset) {
+	const { bySeason } = birthdays(d);
+	const points = bySeason
+		.map((b) => ({
+			season: b.name,
+			day: b.stats!.median,
+			n: b.stats!.n,
+			sst: round(gestationSst(d, b.name), 2)
+		}))
+		.filter((p): p is typeof p & { sst: number } => p.sst != null);
+	const xy = points.map((p) => [p.sst, p.day] as [number, number]);
+	const f = linearFit(xy);
+	return {
+		points,
+		// 'earlier' or 'later' births in warmer years when p < 0.05, 'none' otherwise.
+		link: !f ? null : f.p >= 0.05 ? 'none' : f.slope < 0 ? 'earlier' : 'later',
+		stats: fitText(xy, 'days per °C')
 	};
 }

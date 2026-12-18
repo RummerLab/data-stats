@@ -4,6 +4,7 @@ import {
 	AGE_FIRST_MIN,
 	FROM_BIRTH_GROUPS,
 	ageAtFirstCapture,
+	gestationSst,
 	RECRUIT_FIRST_DAY,
 	growthFromBirth,
 	recruitment,
@@ -168,5 +169,18 @@ describe('ageAtFirstCapture', () => {
 		expect(r.stats).toMatch(
 			/differs between nurseries with season and day of the season held fixed/
 		);
+	});
+});
+
+describe('gestationSst', () => {
+	it('averages 1 December to 30 September before the season, OISST first', () => {
+		const ocean = [
+			{ date: '2021-11-30', oisst: 40, crwSst: null }, // before the window
+			{ date: '2021-12-01', oisst: 26, crwSst: 99 },
+			{ date: '2022-06-15', oisst: null, crwSst: 28 }, // Coral Reef Watch fills a gap
+			{ date: '2022-09-30', oisst: 27, crwSst: null },
+			{ date: '2022-10-01', oisst: 40, crwSst: null } // the season has started
+		] as unknown as Dataset['ocean'];
+		expect(gestationSst({ ocean }, '2022-2023')).toBe(27);
 	});
 });

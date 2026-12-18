@@ -295,6 +295,29 @@
 					yFormat={dayLabel}
 				/>
 			</ChartCard>
+			{#if data.birthSst.points.length >= 5}
+				<ChartCard
+					title="Birth timing and sea temperature during pregnancy"
+					papers={['debaere2023umbilicus']}
+					subtitle="Median estimated birthday per season (UWC 1–3, ≥ 10 sharks) against mean SST from December to September before the season"
+					note={`${data.birthSst.points.length} seasons, and each birthday is good to about one to two weeks. Warmer water could speed up pregnancy and bring births forward. ${{ earlier: 'These seasons line up with that, but so few seasons can only suggest it: treat it as a hypothesis.', later: 'In these seasons warmer years had later births instead, but so few seasons can only suggest it: treat it as a hypothesis.', none: 'These seasons show no detectable link, and so few seasons could miss a modest one.' }[data.birthSst.link ?? 'none']}`}
+					stats={data.birthSst.stats}
+				>
+					<Scatter
+						points={data.birthSst.points.map((p) => ({
+							x: p.sst,
+							y: p.day,
+							label: `${season(p.season)} (n = ${num(p.n)})`
+						}))}
+						xLabel="Gestation SST (°C)"
+						yLabel="Median birthday"
+						xFormat={(v) => num(v, 1)}
+						yFormat={dayLabel}
+						r={6}
+						opacity={0.85}
+					/>
+				</ChartCard>
+			{/if}
 			<ChartCard
 				title="Early, peak and late births each season"
 				subtitle="Estimated birth month of pups first scored at UWC 1–3: August–October, November, December–February"
