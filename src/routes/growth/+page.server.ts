@@ -8,6 +8,7 @@ import {
 	siteName
 } from '#lib/server/analytics/common';
 import { vonBertalanffy } from '#lib/server/analytics/population';
+import { growthFromBirth } from '#lib/server/analytics/birthdays';
 import { histogram, linearFit, mean, median, pairedT, pairs } from '#lib/stats';
 import { fitText, groupsText, rankText, twoGroupText } from '#lib/server/analytics/tests';
 import { num, pValue } from '#lib/format';
@@ -120,9 +121,22 @@ export const load: PageServerLoad = () =>
 				'g per day in the lab'
 			)
 		};
+		const vbgf = vonBertalanffy(d);
+		const fromBirth = growthFromBirth(d);
 		return {
 			stats,
-			vbgf: vonBertalanffy(d),
+			vbgf,
+			fromBirth,
+			// The von Bertalanffy curve over the same days, for comparison (age 0 = newborn mean).
+			fromBirthVbgf: vbgf
+				? Array.from({ length: 21 }, (_, i) => {
+						const t = (fromBirth.maxAge * i) / 20;
+						return {
+							x: round(t, 1)!,
+							y: round(vbgf.linf - (vbgf.linf - vbgf.l0) * Math.exp((-vbgf.k * t) / 365.25), 1)!
+						};
+					})
+				: [],
 			n: within.length,
 			medianCm: round(median(within.filter((g) => g.species === 'Cm').map((g) => g.rate)), 2),
 			medianNa: round(median(within.filter((g) => g.species === 'Na').map((g) => g.rate)), 2),

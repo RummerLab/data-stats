@@ -10,7 +10,8 @@ import { daysBetween } from '../import/normalize';
 import { round, siteName, boxOf, fulton } from './common';
 import { groupsText, rankText, tableText, trendText } from './tests';
 import { UWC_AGE_DAYS } from '../import/curated';
-import { median } from '#lib/stats';
+import { median, tTestP } from '#lib/stats';
+import { num, pValue } from '#lib/format';
 
 export type BirthTiming = 'early' | 'peak' | 'late';
 
@@ -236,5 +237,122 @@ export function uwcAtRecapture(d: Pick<Dataset, 'captures' | 'individuals' | 'la
 		expectUwc3: after(3),
 		expectUwc4: after(4),
 		stats: rank ? `First recapture of each pup against days since the UWC 1 capture: ${rank}` : null
+	};
+}
+
+export const FROM_BIRTH_GROUPS = {
+	scored: 'Capture the birthday was scored at',
+	later: 'Later captures'
+} as const;
+
+/**
+ * Length against estimated age (#196): blacktips whose birthday was scored at UWC 1–3 (a healed
+ * wound only bounds it), every measured field capture of them before any lab stay. The straight
+ * line's slope comes from repeat captures of the same pup only (pup as a fixed effect): pooled
+ * over pups it mostly measures size differences between pups and moved with the age window
+ * (0.31–0.52 mm/day on the real data, against 0.58–0.61 within pups). Its intercept, length at
+ * birth, averages every capture. A capture dated before its birthday (an earlier capture with
+ * no class) is left out and counted.
+ */
+export function growthFromBirth(d: Pick<Dataset, 'captures' | 'individuals' | 'labSharks'>) {
+	const birthday = new Map(
+		d.individuals.filter((i) => i.birthday && !i.conflict).map((i) => [i.id, i.birthday!])
+	);
+	const labFrom = new Map<string, string>();
+	for (const l of d.labSharks) {
+		const at = l.arrivalDate ?? l.releaseDate;
+		if (!l.individualId || !at) continue;
+		const prev = labFrom.get(l.individualId);
+		if (!prev || at < prev) labFrom.set(l.individualId, at);
+	}
+	const byShark = new Map<string, Dataset['captures']>();
+	for (const c of d.captures) {
+		if (c.species !== 'Cm' || !c.individualId || !birthday.has(c.individualId) || !c.date) continue;
+		const l = byShark.get(c.individualId);
+		if (l) l.push(c);
+		else byShark.set(c.individualId, [c]);
+	}
+	const points: { x: number; y: number; g: string; label: string }[] = [];
+	let beforeBirth = 0;
+	const sharks = new Set<string>();
+	const later = new Set<string>();
+	for (const [id, list] of byShark) {
+		list.sort((x, y) => x.date!.localeCompare(y.date!));
+		const b = birthday.get(id)!;
+		const src = list.find((c) => c.birthday === b);
+		if (!src || src.uwc == null || src.uwc > 3) continue;
+		const lab = labFrom.get(id);
+		for (const c of list) {
+			if (c.kind !== 'field' || c.tlMm == null || (lab && c.date! >= lab)) continue;
+			const age = daysBetween(b, c.date!);
+			if (age < 0) {
+				beforeBirth++;
+				continue;
+			}
+			const scored = c === src;
+			sharks.add(id);
+			if (!scored) later.add(id);
+			points.push({
+				x: age,
+				y: c.tlMm,
+				g: scored ? FROM_BIRTH_GROUPS.scored : FROM_BIRTH_GROUPS.later,
+				label: id
+			});
+		}
+	}
+	// Within-pup regression: centre age and length on each pup caught more than once.
+	const byPup = new Map<string, typeof points>();
+	for (const p of points) {
+		const l = byPup.get(p.label);
+		if (l) l.push(p);
+		else byPup.set(p.label, [p]);
+	}
+	const multi = [...byPup.values()].filter((l) => l.length > 1);
+	let sxy = 0;
+	let sxx = 0;
+	for (const l of multi) {
+		const mx = l.reduce((a, p) => a + p.x, 0) / l.length;
+		const my = l.reduce((a, p) => a + p.y, 0) / l.length;
+		for (const p of l) {
+			sxy += (p.x - mx) * (p.y - my);
+			sxx += (p.x - mx) ** 2;
+		}
+	}
+	const nMulti = multi.reduce((a, l) => a + l.length, 0);
+	const df = nMulti - multi.length - 1;
+	let f: { slope: number; intercept: number; se: number; p: number } | null = null;
+	if (sxx > 0 && df > 0) {
+		const slope = sxy / sxx;
+		let sse = 0;
+		for (const l of multi) {
+			const mx = l.reduce((a, p) => a + p.x, 0) / l.length;
+			const my = l.reduce((a, p) => a + p.y, 0) / l.length;
+			for (const p of l) sse += (p.y - my - slope * (p.x - mx)) ** 2;
+		}
+		const se = Math.sqrt(sse / df / sxx);
+		const intercept = points.reduce((a, p) => a + p.y - slope * p.x, 0) / points.length;
+		f = { slope, intercept, se, p: tTestP(slope / se, df) };
+	}
+	const maxAge = Math.max(0, ...points.map((p) => p.x));
+	return {
+		points,
+		sharks: sharks.size,
+		laterSharks: later.size,
+		laterPoints: points.filter((p) => p.g === FROM_BIRTH_GROUPS.later).length,
+		beforeBirth,
+		maxAge,
+		birthTl: f ? round(f.intercept, 0) : null,
+		mmPerDay: f ? round(f.slope, 2) : null,
+		mmPerDayLo: f ? round(f.slope - 1.96 * f.se, 2) : null,
+		mmPerDayHi: f ? round(f.slope + 1.96 * f.se, 2) : null,
+		line: f
+			? [
+					{ x: 0, y: round(f.intercept, 1)! },
+					{ x: maxAge, y: round(f.intercept + f.slope * maxAge, 1)! }
+				]
+			: [],
+		stats: f
+			? `Within-pup slope ${f.slope >= 0 ? '+' : '−'}${num(Math.abs(f.slope), 2)} mm/day (95% CI ${num(f.slope - 1.96 * f.se, 2)} to ${num(f.slope + 1.96 * f.se, 2)}), t(${df}) = ${num(f.slope / f.se, 1)}, ${pValue(f.p)}, from ${num(nMulti)} captures of ${num(multi.length)} pups caught more than once.`
+			: null
 	};
 }

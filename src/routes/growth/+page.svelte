@@ -117,6 +117,45 @@
 		</ChartCard>
 	</section>
 
+	{#if data.fromBirth.points.length >= 20}
+		{@const g = data.fromBirth}
+		<section class="section">
+			<ChartCard
+				title="Growth from birth"
+				papers={['debaere2023umbilicus']}
+				subtitle="Blacktip total length against estimated age, for pups whose birthday was scored at UWC 1–3 (every measured field capture before any lab stay)"
+				note={`${num(g.points.length)} captures of ${num(g.sharks)} pups, ${num(g.laterPoints)} of them later captures of ${num(g.laterSharks)} pups.${g.birthTl != null ? ` The line's slope uses only repeat captures of the same pup, so size differences between pups don't bias it: ${num(g.mmPerDay, 2)} mm/day (95% CI ${num(g.mmPerDayLo, 2)}–${num(g.mmPerDayHi, 2)}). Its intercept puts the average length at birth at about ${num(g.birthTl)} mm.` : ''} Ages come from the wound class, so each is good to about one to two weeks, and the capture the birthday was scored at sits at 6, 18 or 30 days by construction.${data.fromBirthVbgf.length ? ' The dashed curve is the von Bertalanffy curve below over the same days; its age 0 is the mean newborn with an open scar, not birth.' : ''}${g.beforeBirth ? ` ${num(g.beforeBirth)} capture${g.beforeBirth === 1 ? ' is' : 's are'} dated before the shark's estimated birthday and left out.` : ''}`}
+				stats={g.stats}
+			>
+				<Scatter
+					points={g.points}
+					groups={[
+						{ name: 'Capture the birthday was scored at', color: 'var(--series-1)' },
+						{ name: 'Later captures', color: 'var(--series-3)' }
+					]}
+					fits={[
+						{ name: 'Within-pup fit', color: 'var(--ink)', points: g.line },
+						...(data.fromBirthVbgf.length
+							? [
+									{
+										name: 'Von Bertalanffy',
+										color: 'var(--ink-2)',
+										dashed: true,
+										points: data.fromBirthVbgf
+									}
+								]
+							: [])
+					]}
+					jitter={1.5}
+					xLabel="Estimated age (days)"
+					yLabel="Total length (mm)"
+					xFormat={(x) => num(x, 0)}
+					yFormat={(y) => num(y)}
+				/>
+			</ChartCard>
+		</section>
+	{/if}
+
 	{#if data.vbgf}
 		{@const v = data.vbgf}
 		<section class="section">

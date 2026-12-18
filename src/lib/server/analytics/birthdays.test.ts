@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Dataset } from '../data';
-import { uwcAtRecapture } from './birthdays';
+import { FROM_BIRTH_GROUPS, growthFromBirth, uwcAtRecapture } from './birthdays';
 
 const cap = (individualId: string, date: string, uwc: number | null, extra = {}) =>
 	({
@@ -51,5 +51,50 @@ describe('uwcAtRecapture', () => {
 		// Halfway between the class ages (6, 18, 30, 36 d), counted from a UWC 1 capture.
 		expect(r.expectUwc3).toBe(18);
 		expect(r.expectUwc4).toBe(27);
+	});
+});
+
+describe('growthFromBirth', () => {
+	it('plots length against age for pups with a UWC 1–3 birthday', () => {
+		const tl = (tlMm: number, birthday: string | null = null) => ({ tlMm, birthday });
+		const d = {
+			individuals: [
+				{ id: 'A', birthday: '2022-10-26' },
+				{ id: 'B', birthday: '2022-09-26' },
+				{ id: 'C', birthday: '2022-10-01' },
+				{ id: 'D', birthday: '2022-10-26', conflict: 'sex' }
+			],
+			labSharks: [{ individualId: 'C', arrivalDate: '2022-11-20', releaseDate: '2022-11-25' }],
+			captures: [
+				// A: scored at UWC 1 (6 days old), then 30 and 60 days later.
+				cap('A', '2022-11-01', 1, tl(560, '2022-10-26')),
+				cap('A', '2022-12-01', 4, tl(570, '2022-10-26')),
+				cap('A', '2022-12-31', 4, tl(580, '2022-10-26')),
+				// B: birthday from a healed wound, so left out.
+				cap('B', '2022-11-01', 4, tl(600, '2022-09-26')),
+				// C: an earlier capture with no class (before the birthday), then a lab stay.
+				cap('C', '2022-09-01', null, tl(540)),
+				cap('C', '2022-10-31', 3, tl(590, '2022-10-01')),
+				cap('C', '2022-12-15', 4, tl(640, '2022-10-01')),
+				// D: identity conflict.
+				cap('D', '2022-11-01', 1, tl(560, '2022-10-26'))
+			] as Dataset['captures']
+		} as unknown as Pick<Dataset, 'captures' | 'individuals' | 'labSharks'>;
+		const g = growthFromBirth(d);
+		expect(g.points.map((p) => [p.label, p.x, p.y, p.g])).toEqual([
+			['A', 6, 560, FROM_BIRTH_GROUPS.scored],
+			['A', 36, 570, FROM_BIRTH_GROUPS.later],
+			['A', 66, 580, FROM_BIRTH_GROUPS.later],
+			['C', 30, 590, FROM_BIRTH_GROUPS.scored]
+		]);
+		expect(g.sharks).toBe(2);
+		expect(g.laterSharks).toBe(1);
+		expect(g.beforeBirth).toBe(1);
+		expect(g.maxAge).toBe(66);
+		// Only A is caught more than once: 10 mm per 30 days within the pup.
+		expect(g.mmPerDay).toBeCloseTo(0.33, 2);
+		// Intercept averages length minus growth over every capture: (560−2 + 570−12 + 580−22 + 590−10) / 4.
+		expect(g.birthTl).toBe(564);
+		expect(g.line).toHaveLength(2);
 	});
 });
