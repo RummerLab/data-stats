@@ -1,6 +1,17 @@
 import { memo } from '#lib/server/data';
 import { scarTransitions } from '#lib/server/analytics/scarTransitions';
 import {
+	ageAtFirstCapture,
+	ageAtLastCapture,
+	birthTimingEffects,
+	birthTimingSst,
+	birthdays,
+	gestationSst,
+	recruitment,
+	sizeAtBirthSst,
+	uwcAtRecapture
+} from '#lib/server/analytics/birthdays';
+import {
 	fieldCaptures,
 	firstPerSeason,
 	fulton,
@@ -66,15 +77,7 @@ export const load: PageServerLoad = () =>
 			};
 		});
 
-		// Newborn size vs sea temperature during gestation (Feb–Sep before the season, ~10-month pregnancy).
-		const ocean = new Map(d.ocean.map((o) => [o.date, o.oisst ?? o.crwSst]));
-		const gestationSst = (season: string) => {
-			const y = Number(season.slice(0, 4));
-			const vals: (number | null | undefined)[] = [];
-			for (const [date, v] of ocean)
-				if (date >= `${y - 1}-12-01` && date <= `${y}-09-30`) vals.push(v);
-			return mean(vals);
-		};
+		// Newborn size vs sea temperature during gestation (Dec–Sep before the season, ~10-month pregnancy).
 		const bySeason = d.seasons.map((season) => {
 			const neo = first.filter(
 				(c) => c.season === season && c.species === 'Cm' && c.umbilical === 'open'
@@ -86,7 +89,7 @@ export const load: PageServerLoad = () =>
 				tlSe: round(se(neo.map((c) => c.tlMm)), 1),
 				k: round(mean(neo.map(fulton)), 3),
 				mass: round(mean(neo.map((c) => c.massKg)), 3),
-				gSst: round(gestationSst(season), 2)
+				gSst: round(gestationSst(d, season), 2)
 			};
 		});
 		const gFit = linearFit(
@@ -183,6 +186,14 @@ export const load: PageServerLoad = () =>
 		};
 		return {
 			scarTransitions: scarTransitions(d),
+			birthdays: birthdays(d),
+			uwcRecap: uwcAtRecapture(d),
+			recruit: recruitment(d),
+			ageFirst: ageAtFirstCapture(d),
+			ageLast: ageAtLastCapture(d),
+			birthSst: birthTimingSst(d),
+			timingEffects: birthTimingEffects(d),
+			birthSize: sizeAtBirthSst(d),
 			stats,
 			weeks,
 			openCm: openShare('Cm'),

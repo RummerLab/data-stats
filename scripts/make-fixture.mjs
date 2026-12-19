@@ -371,4 +371,102 @@ writeFileSync(
 		'Cm Log Juv': cm2,
 		'Na Log Juv': na2
 	});
+
+	// Curated blacktip workbooks (UWC, life stage, estimated birthday), derived deterministically from
+	// the 2022-23 blacktips above so no random draw shifts. Every value is synthetic.
+	const SITE_NO = {
+		Pihaena: 1,
+		Maharepa: 2,
+		Vaiare: 3,
+		Paorea: 4,
+		Valorie: 5,
+		Vaiane: 6,
+		Apaura: 7,
+		Haapiti: 8,
+		Tiki: 9,
+		Papetoai: 10
+	};
+	const AGE = { 1: 6, 2: 18, 3: 30, 4: 36 };
+	const MONTHS = [
+		'January',
+		'February',
+		'March',
+		'April',
+		'May',
+		'June',
+		'July',
+		'August',
+		'September',
+		'October',
+		'November',
+		'December'
+	];
+	const minus = (iso, days) =>
+		new Date(Date.parse(`${iso}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+	const isoOf = (cell) => new Date((cell.d - 25_569) * 86_400_000).toISOString().slice(0, 10);
+	const born = new Map();
+	const rows = [
+		[
+			'Season',
+			'Code',
+			'SeasonNo.',
+			'CaptureNo.',
+			'Date',
+			'TagNo.',
+			'Site',
+			'Location',
+			'Sex',
+			'UWC',
+			'LifeStage',
+			'Birthday',
+			'Birthmth',
+			'PCL(cm)',
+			' FL(cm)',
+			'TL(cm)',
+			'Mass(g)'
+		]
+	];
+	for (const r of cm2.slice(1)) {
+		const [site, , , day, no, capNo, tag, , , sex] = r;
+		const date = isoOf(day);
+		const uwc = r[20] === 'Open' ? 1 + (no % 3) : 4;
+		const first = born.get(tag);
+		const birthday = first ? first.birthday : minus(date, AGE[uwc]);
+		const code = first ? first.code : `J${2000 + no}`;
+		if (!first) born.set(tag, { birthday, code });
+		rows.push([
+			'22_23',
+			code,
+			capNo > 1 ? `CM${no}_${capNo}` : `CM${no}`,
+			capNo,
+			day,
+			Number(tag),
+			SITE_NO[site],
+			'West',
+			sex.toLowerCase(),
+			uwc,
+			uwc < 4 ? 'Neonate' : 'Juvenile',
+			D(birthday),
+			MONTHS[Number(birthday.slice(5, 7)) - 1],
+			Math.round((r[11] / 10) * 10) / 10,
+			r[12] / 10,
+			r[13] / 10,
+			Math.round(r[17] * 1000)
+		]);
+	}
+	workbook('Fixture_Cmelanopterus_BodyCondition (Clean).xlsx', {
+		data_info: [['', 'Site', 'No.'], ...Object.entries(SITE_NO).map(([n, i]) => ['', n, i])],
+		data: rows
+	});
+	const setSheet = (sets) => [
+		['Site', '', 'Date', 'Net In', 'Net Out', 'Time in', 'hours'],
+		...sets
+			.slice(1)
+			.map((r) => [r[1], SITE_NO[r[1]], r[3], r[5], r[6], r[7], (r[6].t - r[5].t) * 24])
+	];
+	workbook('Fixture_CM_neonate_SETLOG.xlsx', {
+		info: [['Synthetic set log for tests']],
+		'21_22': setSheet(setRows),
+		'22_23': setSheet(sets2)
+	});
 }

@@ -24,6 +24,20 @@ describe('xlsx reader', () => {
 		expect(wb.sheets[0].rows.map((r) => r.r)).toEqual([1, 2, 3, 4]);
 	});
 
+	it('skips sheets above the size limit but keeps their names', () => {
+		const wb = readWorkbook(fixture('Physioshark_Shark Log 2021-2022.xlsx'), 2_000);
+		expect(wb.sheets.map((s) => s.name)).toEqual(['Set Log', 'Cm Log Juv', 'Na Log Juv']);
+		const big = wb.sheets.filter((s) => s.tooLarge != null);
+		expect(big.length).toBeGreaterThan(0);
+		for (const s of big) {
+			expect(s.rows).toEqual([]);
+			expect(s.tooLarge).toBeGreaterThan(2_000);
+		}
+		expect(readWorkbook(fixture('Physioshark_Shark Log 2021-2022.xlsx')).sheets[0].tooLarge).toBe(
+			undefined
+		);
+	});
+
 	it('detects date number formats', () => {
 		expect(isDateFormat('dd/mm/yyyy')).toBe(true);
 		expect(isDateFormat('h:mm')).toBe(true);

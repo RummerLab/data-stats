@@ -140,6 +140,15 @@ export const captures = sqliteTable(
 		ageClass: text('age_class'),
 		umbilical: text('umbilical'), // open | semi | closed
 		uss: integer('uss'),
+		// Curated blacktip workbooks: umbilical wound class 1–4 (Debaere et al. 2023), life stage
+		// (neonate | juvenile | juvenile_1 | subadult | adult), the birthday back-calculated from the
+		// UWC (estimated), whether it is exactly capture date − UWC age (1) or carried from an earlier
+		// capture (0), and the curated shark code.
+		uwc: integer('uwc'),
+		lifeStage: text('life_stage'),
+		birthday: text('birthday'),
+		birthdayFromUwc: integer('birthday_from_uwc'),
+		curatedCode: text('curated_code'),
 		pclMm: real('pcl_mm'),
 		flMm: real('fl_mm'),
 		tlMm: real('tl_mm'),
@@ -196,7 +205,9 @@ export const individuals = sqliteTable('individuals', {
 	firstTlMm: real('first_tl_mm'),
 	lastTlMm: real('last_tl_mm'),
 	tags: text('tags'),
-	conflict: text('conflict')
+	conflict: text('conflict'),
+	// Estimated birthday from the curated data (earliest capture that has one).
+	birthday: text('birthday')
 });
 
 export const labSharks = sqliteTable('lab_sharks', {
