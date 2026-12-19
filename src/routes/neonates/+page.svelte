@@ -22,6 +22,7 @@
 	const r = $derived(data.uwcRecap);
 	const rc = $derived(data.recruit);
 	const af = $derived(data.ageFirst);
+	const al = $derived(data.ageLast);
 </script>
 
 <div class="container">
@@ -282,6 +283,25 @@
 							color: ['var(--seq-2)', 'var(--seq-3)', 'var(--seq-5)', 'var(--seq-7)'][i],
 							values: af.sites.map((x) => x.share[i])
 						}))}
+					/>
+				</ChartCard>
+			{/if}
+			{#if al.sites.length > 0}
+				<ChartCard
+					title="Estimated age when last caught"
+					papers={['debaere2023umbilicus']}
+					subtitle="Days from each blacktip's estimated birthday (UWC 1–3) to its last capture at the same nursery in its birth season, for pups caught again there (nurseries with ≥ 10)"
+					note={`${num(al.seen)} of ${num(al.pups)} pups with a birthday from UWC 1–3 were caught again at the nursery where it was scored; only they are shown, because for the rest the last capture is the one that dated them.${al.elsewhere ? ` ${num(al.elsewhere)} more were caught again only at another nursery.` : ''} ${num(al.lab)} pups taken to the lab in their birth season are left out. This is a minimum: a pup not caught again may have died, left or simply been missed, so it is not time spent in the nursery (apparent survival on the Recaptures page estimates that). Netting at their nurseries went on until these pups were a median of ${num(al.follow)} days old; their median age when last caught is ${num(al.median)} days.${al.small.length ? ` Not drawn (fewer than 10 seen again): ${al.small.map((x) => `${x.name} ${x.seen}`).join(', ')}.` : ''}`}
+					stats={al.stats}
+				>
+					<BoxPlot
+						boxes={al.sites.map((x) => ({
+							name: `${x.name} (${num(x.seen)} of ${num(x.pups)})`,
+							stats: x.stats,
+							color: SPECIES.Cm.color
+						}))}
+						yLabel="Days since birth"
+						yFormat={(v) => num(v, 0)}
 					/>
 				</ChartCard>
 			{/if}

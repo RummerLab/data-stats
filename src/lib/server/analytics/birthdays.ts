@@ -520,6 +520,110 @@ export function ageAtFirstCapture(d: Dataset) {
 	};
 }
 
+/** Nurseries need this many pups seen again to get a box (fixed before the test was run). */
+export const AGE_LAST_MIN = 10;
+
+/**
+ * Estimated age when last caught (#196, idea D): for blacktips whose birthday was scored at
+ * UWC 1–3, days from the birthday to the last field capture at the same nursery in the birth
+ * season. Only pups seen again there are charted: for the rest the last capture is the one that
+ * scored the birthday, so their "age" is just the class age (6/18/30 days). Pups taken to the
+ * lab in their birth season are left out and counted (lab study pups caught again after release
+ * aren't wild; most 2018-19 and 2019-20 recaptures are of this kind). It is a minimum: not being
+ * caught again can mean death, leaving or being missed, so it is not time in the nursery or
+ * survival (the Cormack–Jolly–Seber model on /recaptures estimates that). The nursery's netting
+ * window (age at its last gillnet set that season) is reported beside it. The 10-pup threshold
+ * matches `TIMING_MIN_LEVEL`; the per-nursery medians had been looked at before the test was added.
+ */
+export function ageAtLastCapture(
+	d: Pick<Dataset, 'captures' | 'individuals' | 'labSharks' | 'sets' | 'siteById'>
+) {
+	const born = uwcBirthdays(d);
+	const lab = labStarts(d);
+	const field = new Map<string, Dataset['captures']>();
+	for (const c of d.captures) {
+		if (c.kind !== 'field' || !c.date || !c.individualId || !born.has(c.individualId)) continue;
+		const l = field.get(c.individualId);
+		if (l) l.push(c);
+		else field.set(c.individualId, [c]);
+	}
+	const lastSet = new Map<string, string>();
+	for (const s of d.sets) {
+		if (s.gear !== 'Gillnet' || !s.date || !s.siteId) continue;
+		const key = `${s.season}|${s.siteId}`;
+		if (!lastSet.has(key) || s.date > lastSet.get(key)!) lastSet.set(key, s.date);
+	}
+
+	type Row = { site: string; age: number; follow: number | null };
+	const perSite = new Map<string, { pups: number; seen: Row[] }>();
+	let pups = 0;
+	let labbed = 0;
+	let elsewhere = 0;
+	for (const [id, { birthday, from }] of born) {
+		if (from.kind !== 'field' || !from.date || !from.siteId) continue;
+		const y = Number(from.season.slice(0, 4));
+		const labAt = lab.get(id);
+		if (labAt && labAt >= `${y}-08-01` && labAt <= `${y + 1}-07-31`) {
+			labbed++;
+			continue;
+		}
+		pups++;
+		const site = perSite.get(from.siteId) ?? { pups: 0, seen: [] };
+		perSite.set(from.siteId, site);
+		site.pups++;
+		const later = (field.get(id) ?? []).filter(
+			(c) => c.season === from.season && c.date! > from.date!
+		);
+		const here = later.filter((c) => c.siteId === from.siteId);
+		if (!here.length) {
+			if (later.length) elsewhere++;
+			continue;
+		}
+		const last = here.reduce((m, c) => (c.date! > m ? c.date! : m), from.date);
+		const end = lastSet.get(`${from.season}|${from.siteId}`);
+		site.seen.push({
+			site: from.siteId,
+			age: daysBetween(birthday, last),
+			follow: end ? daysBetween(birthday, end) : null
+		});
+	}
+
+	const all = [...perSite.values()].flatMap((s) => s.seen);
+	const shown = [...perSite.entries()]
+		.filter(([, s]) => s.seen.length >= AGE_LAST_MIN)
+		.map(([id, s]) => ({
+			name: siteName(d as Dataset, id),
+			pups: s.pups,
+			seen: s.seen.length,
+			stats: boxOf(s.seen.map((r) => r.age))!,
+			follow: round(median(s.seen.flatMap((r) => (r.follow != null ? [r.follow] : []))), 0)
+		}))
+		.sort((a, b) => a.name.localeCompare(b.name));
+	const small = [...perSite.entries()]
+		.filter(([, s]) => s.seen.length > 0 && s.seen.length < AGE_LAST_MIN)
+		.map(([id, s]) => ({ name: siteName(d as Dataset, id), seen: s.seen.length }))
+		.sort((a, b) => b.seen - a.seen || a.name.localeCompare(b.name));
+	return {
+		pups,
+		lab: labbed,
+		seen: all.length,
+		elsewhere,
+		median: round(median(all.map((r) => r.age)), 0),
+		follow: round(median(all.flatMap((r) => (r.follow != null ? [r.follow] : []))), 0),
+		sites: shown,
+		small,
+		stats:
+			shown.length > 1
+				? groupsText(
+						[...perSite.values()]
+							.filter((s) => s.seen.length >= AGE_LAST_MIN)
+							.map((s) => s.seen.map((r) => r.age)),
+						'nurseries in estimated age when last caught'
+					)
+				: null
+	};
+}
+
 /**
  * Mean sea-surface temperature during pregnancy for pups born in a season: 1 December to
  * 30 September before it (about a ten-month gestation). OISST, else Coral Reef Watch.

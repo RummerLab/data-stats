@@ -4,6 +4,7 @@ import {
 	AGE_FIRST_MIN,
 	FROM_BIRTH_GROUPS,
 	ageAtFirstCapture,
+	ageAtLastCapture,
 	birthTimingEffects,
 	gestationSst,
 	RECRUIT_FIRST_DAY,
@@ -283,5 +284,55 @@ describe('sizeAtBirthSst', () => {
 		expect(r.rate).toBe(0.5);
 		expect(r.points).toEqual([{ season: '2022-2023', n: 10, tl: 557, sst: 28 }]);
 		expect(r.uwc1.seasons).toBe(1);
+	});
+});
+
+describe('ageAtLastCapture', () => {
+	it('charts the age at the last capture at the same nursery, pups seen again only', () => {
+		const bday = '2022-10-26';
+		const plus = (days: number) =>
+			new Date(Date.parse('2022-11-01') + days * 864e5).toISOString().slice(0, 10);
+		const pup = (id: string, site: string, againAfter: number[], againSite = site) => [
+			cap(id, '2022-11-01', 1, { siteId: site, birthday: bday }),
+			...againAfter.map((k) => cap(id, plus(k), null, { siteId: againSite }))
+		];
+		const ids: string[] = [];
+		const caps: Dataset['captures'] = [];
+		const add = (id: string, l: Dataset['captures']) => (ids.push(id), caps.push(...l));
+		// x: ten pups seen again, last 10–19 days after the UWC 1 capture (age 16–25 days).
+		for (let i = 0; i < 10; i++) add(`X${i}`, pup(`X${i}`, 'x', [3, 10 + i]));
+		// y: ten pups seen again later (age 36–45 days).
+		for (let i = 0; i < 10; i++) add(`Y${i}`, pup(`Y${i}`, 'y', [30 + i]));
+		// z: three seen again, too few for a box; one never seen again.
+		for (let i = 0; i < 3; i++) add(`Z${i}`, pup(`Z${i}`, 'z', [20]));
+		add('Z9', pup('Z9', 'z', []));
+		// Caught again only at another nursery; taken to the lab in its birth season.
+		add('M', pup('M', 'x', [12], 'y'));
+		add('L', pup('L', 'x', [12]));
+		const d = {
+			captures: caps,
+			individuals: ids.map((id) => ({ id, birthday: bday })),
+			labSharks: [{ individualId: 'L', arrivalDate: '2022-11-05', releaseDate: null }],
+			sets: [
+				{ gear: 'Gillnet', season: '2022-2023', siteId: 'x', date: '2023-02-01' },
+				{ gear: 'Gillnet', season: '2022-2023', siteId: 'y', date: '2023-01-01' }
+			],
+			siteById: new Map([
+				['x', { name: 'Xnursery' }],
+				['y', { name: 'Ynursery' }],
+				['z', { name: 'Znursery' }]
+			])
+		} as unknown as Dataset;
+		const r = ageAtLastCapture(d);
+		expect(r.lab).toBe(1);
+		expect(r.pups).toBe(25);
+		expect(r.seen).toBe(23);
+		expect(r.elsewhere).toBe(1);
+		expect(r.sites.map((x) => [x.name, x.pups, x.seen, x.stats.median, x.follow])).toEqual([
+			['Xnursery', 11, 10, 20.5, 98],
+			['Ynursery', 10, 10, 40.5, 67]
+		]);
+		expect(r.small).toEqual([{ name: 'Znursery', seen: 3 }]);
+		expect(r.stats).toMatch(/^Differs between nurseries/);
 	});
 });

@@ -2,6 +2,7 @@ import { memo } from '#lib/server/data';
 import { scarTransitions } from '#lib/server/analytics/scarTransitions';
 import {
 	ageAtFirstCapture,
+	ageAtLastCapture,
 	birthTimingEffects,
 	birthTimingSst,
 	birthdays,
@@ -189,6 +190,7 @@ export const load: PageServerLoad = () =>
 			uwcRecap: uwcAtRecapture(d),
 			recruit: recruitment(d),
 			ageFirst: ageAtFirstCapture(d),
+			ageLast: ageAtLastCapture(d),
 			birthSst: birthTimingSst(d),
 			timingEffects: birthTimingEffects(d),
 			birthSize: sizeAtBirthSst(d),
