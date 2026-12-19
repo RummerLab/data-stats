@@ -5,6 +5,7 @@ import {
 	FROM_BIRTH_GROUPS,
 	ageAtFirstCapture,
 	ageAtLastCapture,
+	birthTiming,
 	birthTimingEffects,
 	gestationSst,
 	RECRUIT_FIRST_DAY,
@@ -216,6 +217,13 @@ describe('uwcBirthdays', () => {
 });
 
 describe('birthTimingEffects', () => {
+	it('places July on the correct side of the capture season November', () => {
+		const season = '2022-2023';
+		expect(birthTiming('2022-07-30', season)).toBe('early');
+		expect(birthTiming('2022-11-30', season)).toBe('peak');
+		expect(birthTiming('2022-12-01', season)).toBe('late');
+		expect(birthTiming('2023-07-01', season)).toBe('late');
+	});
 	it('fits growth on birth day and counts pups seen again only where followed up', () => {
 		const day = (start: string, n: number) =>
 			new Date(Date.parse(start) + n * 864e5).toISOString().slice(0, 10);
@@ -242,6 +250,18 @@ describe('birthTimingEffects', () => {
 		// Taken to the lab within the window.
 		individuals.push({ id: 'Lab', birthday: '2022-10-04' });
 		captures.push(cap('Lab', '2022-10-10', 1, { ...site, birthday: '2022-10-04', tlMm: 550 }));
+		for (const id of ['SameDay', 'FlagOnly']) {
+			individuals.push({ id, birthday: '2022-10-04' });
+			captures.push(
+				cap(id, '2022-10-10', 1, {
+					...site,
+					birthday: '2022-10-04',
+					tlMm: 550,
+					toLab: id === 'FlagOnly' ? 1 : null
+				})
+			);
+			captures.push(cap(id, '2022-10-20', null, { ...site, tlMm: 555 }));
+		}
 		const sets = Array.from({ length: 37 }, (_, k) => ({
 			season: '2022-2023',
 			siteId: 'x',
@@ -252,12 +272,15 @@ describe('birthTimingEffects', () => {
 			individuals,
 			captures,
 			sets,
-			labSharks: [{ individualId: 'Lab', arrivalDate: '2022-10-15', releaseDate: null }]
+			labSharks: [
+				{ individualId: 'SameDay', arrivalDate: '2022-10-10', releaseDate: '2022-10-12' },
+				{ individualId: 'Lab', arrivalDate: '2022-10-15', releaseDate: null }
+			]
 		} as unknown as Dataset;
 		const r = birthTimingEffects(d);
 		expect(r.growth.n).toBe(12);
 		expect(r.growth.perMonth).toBeCloseTo(0.1, 1);
-		expect(r.seen.notFollowed).toBe(4);
+		expect(r.seen.notFollowed).toBe(6);
 		expect(r.seen.n).toBe(22);
 		expect(r.seen.groups.reduce((a, g) => a + g.seen, 0)).toBe(11);
 	});

@@ -364,7 +364,7 @@
 			{/if}
 			<ChartCard
 				title="Early, peak and late births each season"
-				subtitle="Estimated birth month of pups first scored at UWC 1–3: August–October, November, December–February"
+				subtitle="Estimated birth month of pups first scored at UWC 1–3: before, during, or after November of the capture season"
 				stats={b.stats.timing}
 			>
 				<BarChart
@@ -372,7 +372,7 @@
 					categories={b.timingShare.map((r) => season(r.season))}
 					series={[
 						{
-							name: 'Early (Aug–Oct)',
+							name: 'Early (before Nov)',
 							color: 'var(--series-3)',
 							values: b.timingShare.map((r) => r.early)
 						},
@@ -382,7 +382,7 @@
 							values: b.timingShare.map((r) => r.peak)
 						},
 						{
-							name: 'Late (Dec–Feb)',
+							name: 'Late (after Nov)',
 							color: 'var(--series-7)',
 							values: b.timingShare.map((r) => r.late)
 						}

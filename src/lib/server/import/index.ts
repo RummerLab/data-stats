@@ -91,7 +91,7 @@ import {
 } from './curated';
 
 /** Bump when import logic changes so existing caches rebuild on the next start. */
-export const IMPORTER_VERSION = '14';
+export const IMPORTER_VERSION = '15';
 
 const MIGRATIONS = import.meta.glob('/drizzle/*.sql', {
 	query: '?raw',

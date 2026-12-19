@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { IssueLog } from './issues';
 import {
 	birthdayFromUwc,
+	crossCheckSetLog,
 	curatedSeason,
 	lifeStageOf,
 	linkCurated,
@@ -170,5 +171,44 @@ describe('curated blacktip workbook', () => {
 			['C', 3, 'size']
 		]);
 		expect(log.items.map((i) => i.value)).toEqual(['D']);
+
+		const candidate = { ...caps[0], tags: ['A'] };
+		const good = row({ sex: 'M', tlMm: 536 });
+		for (const bad of [
+			{ ...good, siteId: null },
+			{ ...good, sex: null },
+			{ ...good, tags: ['B'] },
+			{ ...good, tags: ['B'], sharkNo: '1' }
+		]) {
+			expect(linkCurated([bad], [candidate], new IssueLog())).toHaveLength(0);
+		}
+		expect(
+			linkCurated([{ ...good, date: null }], [{ ...candidate, date: null }], new IssueLog())
+		).toHaveLength(0);
+	});
+	it('pairs repeated sets once, reserving matching start times before duration', () => {
+		const base = {
+			season: '2022-2023',
+			date: '2022-11-01',
+			siteId: 'x',
+			siteRaw: 'x',
+			gear: 'Gillnet',
+			ref: { file: 'x', sheet: 'y' }
+		};
+		const sets = [
+			{ ...base, startMin: 60, durationMin: 90 },
+			{ ...base, startMin: 300, durationMin: 180 }
+		];
+		const rows = [{ ...sets[1], startMin: null }, { ...sets[0] }];
+		const log = new IssueLog();
+		crossCheckSetLog(rows, sets, log);
+		expect(log.items).toHaveLength(1);
+		expect(log.items[0].message).toContain('2 with the same net time, 0 different');
+		const missing = new IssueLog();
+		crossCheckSetLog(rows.slice(0, 1), sets, missing);
+		expect(missing.items[0].message).toContain('1 not in the curated log');
+		const extra = new IssueLog();
+		crossCheckSetLog([...rows, { ...rows[0] }], sets, extra);
+		expect(extra.items.at(-1)?.message).toContain('2 of 3 sets found');
 	});
 });

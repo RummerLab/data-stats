@@ -17,18 +17,17 @@ import { num, pValue } from '#lib/format';
 
 export type BirthTiming = 'early' | 'peak' | 'late';
 
-/** Early = August–October, peak = November, late = December onwards (the lab's grouping). */
-export function birthTiming(birthday: string): BirthTiming {
-	const m = Number(birthday.slice(5, 7));
-	if (m >= 8 && m <= 10) return 'early';
-	if (m === 11) return 'peak';
-	return 'late';
+/** Use the capture season so a July birth before August stays in the early tail. */
+export function birthTiming(birthday: string, season: string): BirthTiming {
+	const november = season.slice(0, 4) + '-11';
+	const month = birthday.slice(0, 7);
+	return month < november ? 'early' : month === november ? 'peak' : 'late';
 }
 
 export const TIMING_LABEL: Record<BirthTiming, string> = {
-	early: 'Early (Aug–Oct)',
+	early: 'Early (before Nov)',
 	peak: 'Peak (Nov)',
-	late: 'Late (Dec–Feb)'
+	late: 'Late (after Nov)'
 };
 
 /** Days from 1 August of the capture season (negative for a July birthday). */
@@ -115,14 +114,14 @@ export function birthdays(d: Dataset) {
 	const timings: BirthTiming[] = ['early', 'peak', 'late'];
 	const kTiming = timings.map((t) => ({
 		name: TIMING_LABEL[t],
-		values: rows.filter((r) => birthTiming(r.birthday) === t).map((r) => r.k)
+		values: rows.filter((r) => birthTiming(r.birthday, r.season) === t).map((r) => r.k)
 	}));
 	const timingShare = seasons.map((s) => {
 		const inS = rows.filter((r) => r.season === s);
 		return {
 			season: s,
 			...Object.fromEntries(
-				timings.map((t) => [t, inS.filter((r) => birthTiming(r.birthday) === t).length])
+				timings.map((t) => [t, inS.filter((r) => birthTiming(r.birthday, r.season) === t).length])
 			)
 		} as {
 			season: string;
@@ -270,8 +269,13 @@ export function uwcBirthdays(d: Pick<Dataset, 'captures' | 'individuals'>) {
 }
 
 /** First day each shark was taken to the lab (arrival, else release): later captures aren't wild. */
-function labStarts(d: Pick<Dataset, 'labSharks'>) {
+function labStarts(d: Pick<Dataset, 'labSharks' | 'captures'>) {
 	const out = new Map<string, string>();
+	for (const c of d.captures) {
+		if (!c.toLab || !c.individualId || !c.date) continue;
+		const prev = out.get(c.individualId);
+		if (!prev || c.date < prev) out.set(c.individualId, c.date);
+	}
 	for (const l of d.labSharks) {
 		const at = l.arrivalDate ?? l.releaseDate;
 		if (!l.individualId || !at) continue;
@@ -782,7 +786,7 @@ export function birthTimingEffects(
 	for (const [id, { birthday, from }] of born) {
 		if (from.kind !== 'field' || !from.date || !from.siteId) continue;
 		const x = birthDay({ birthday, season: from.season }) / 30;
-		const timing = birthTiming(birthday);
+		const timing = birthTiming(birthday, from.season);
 		const labAt = lab.get(id);
 		const later = (field.get(id) ?? [])
 			.filter(
@@ -801,7 +805,7 @@ export function birthTimingEffects(
 		const followed = nets.some(
 			(s) => s.season === from.season && s.siteId === from.siteId && s.date! >= end
 		);
-		if (!followed || (labAt && labAt > from.date && labAt <= end)) {
+		if (!followed || (labAt && labAt <= end)) {
 			notFollowed++;
 			continue;
 		}

@@ -52,6 +52,7 @@ export interface CuratedSet {
 	siteId: string | null;
 	siteRaw: string | null;
 	date: string;
+	startMin: number | null;
 	durationMin: number | null;
 	ref: SourceRef;
 }
@@ -287,6 +288,7 @@ export function parseCuratedSetLog(wb: Workbook, file: string): CuratedSet[] {
 				siteId: resolveSite(siteRaw),
 				siteRaw,
 				date: d,
+				startMin: s,
 				durationMin:
 					h != null && h > 0 && h < 24
 						? Math.round(h * 60)
@@ -336,19 +338,27 @@ export function linkCurated(rows: CuratedCapture[], caps: Cap[], log: IssueLog):
 		[
 			'size',
 			(r, c) =>
+				!!r.date &&
 				r.date === c.date &&
 				r.tlMm != null &&
 				c.tlMm != null &&
 				Math.abs(r.tlMm - c.tlMm) <= 10 &&
-				(!r.siteId || !c.siteId || r.siteId === c.siteId) &&
-				(!r.sex || !c.sex || r.sex === c.sex)
+				!!r.siteId &&
+				r.siteId === c.siteId &&
+				!!r.sex &&
+				r.sex === c.sex
 		]
 	];
 	let pending = rows.filter((r) => !r.labRelease);
 	for (const [how, test] of passes) {
 		const left: CuratedCapture[] = [];
 		for (const r of pending) {
-			const cands = (bySeason.get(r.season) ?? []).filter((c) => !used.has(c.id) && test(r, c));
+			const cands = (bySeason.get(r.season) ?? []).filter(
+				(c) =>
+					!used.has(c.id) &&
+					(!r.tags.length || !c.tags.length || r.tags.some((t) => c.tags.includes(t))) &&
+					test(r, c)
+			);
 			// Prefer the same day, then the closest length.
 			cands.sort(
 				(a, b) =>
@@ -411,8 +421,12 @@ export function birthdayFromUwc(r: Pick<CuratedCapture, 'date' | 'uwc' | 'birthd
  * Cross-check the curated set log against the season logs' gillnet sets: one summary line per
  * season, plus a line for each curated set the season log doesn't have.
  */
-export function crossCheckSetLog(rows: CuratedSet[], sets: RawSet[], log: IssueLog) {
-	const ours = new Map<string, RawSet[]>();
+export function crossCheckSetLog(
+	rows: CuratedSet[],
+	sets: Pick<RawSet, 'season' | 'gear' | 'date' | 'siteId' | 'startMin' | 'durationMin'>[],
+	log: IssueLog
+) {
+	const ours = new Map<string, typeof sets>();
 	for (const s of sets)
 		if (s.gear === 'Gillnet' && s.date && s.siteId) {
 			const k = `${s.season}|${s.date}|${s.siteId}`;
@@ -425,8 +439,31 @@ export function crossCheckSetLog(rows: CuratedSet[], sets: RawSet[], log: IssueL
 		let sameTime = 0;
 		let filled = 0;
 		const diffs: number[] = [];
+		// Reserve exact starts before matching by duration. Consume each set once.
+		const paired = new Map<CuratedSet, (typeof sets)[number]>();
+		const distance = (a: number | null, b: number | null) =>
+			a == null || b == null ? Infinity : Math.abs(a - b);
+		for (const exact of [true, false]) {
+			for (const r of list) {
+				if (!r.siteId || paired.has(r)) continue;
+				const pool = ours.get(`${season}|${r.date}|${r.siteId}`);
+				if (!pool?.length) continue;
+				const candidates = pool.filter(
+					(s) => !exact || (r.startMin != null && r.startMin === s.startMin)
+				);
+				candidates.sort(
+					(a, b) =>
+						distance(r.startMin, a.startMin) - distance(r.startMin, b.startMin) ||
+						distance(r.durationMin, a.durationMin) - distance(r.durationMin, b.durationMin)
+				);
+				const best = candidates[0];
+				if (!best) continue;
+				paired.set(r, best);
+				pool.splice(pool.indexOf(best), 1);
+			}
+		}
 		for (const r of list) {
-			const m = r.siteId ? ours.get(`${season}|${r.date}|${r.siteId}`) : undefined;
+			const m = paired.get(r);
 			if (!m) {
 				log.add(
 					'info',
@@ -437,7 +474,7 @@ export function crossCheckSetLog(rows: CuratedSet[], sets: RawSet[], log: IssueL
 				continue;
 			}
 			matched++;
-			const o = m[0].durationMin;
+			const o = m.durationMin;
 			if (o == null) {
 				if (r.durationMin != null) filled++;
 			} else if (r.durationMin != null) {
@@ -453,14 +490,9 @@ export function crossCheckSetLog(rows: CuratedSet[], sets: RawSet[], log: IssueL
 				}
 			}
 		}
-		const curatedKeys = new Set(list.map((r) => `${season}|${r.date}|${r.siteId}`));
-		let seasonSets = 0;
 		let notCurated = 0;
-		for (const [k, v] of ours)
-			if (k.startsWith(`${season}|`)) {
-				seasonSets += v.length;
-				if (!curatedKeys.has(k)) notCurated += v.length;
-			}
+		for (const [k, v] of ours) if (k.startsWith(`${season}|`)) notCurated += v.length;
+		const seasonSets = matched + notCurated;
 		const med = diffs.length ? [...diffs].sort((a, b) => a - b)[Math.floor(diffs.length / 2)] : 0;
 		log.add(
 			'info',
