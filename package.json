@@ -1,7 +1,7 @@
 {
 	"name": "data-stats",
 	"private": true,
-	"version": "0.2.37",
+	"version": "0.2.38",
 	"description": "Physioshark data explorer: 13 seasons of Moorea shark-nursery surveys joined with weather, ocean, tide and climate data.",
 	"type": "module",
 	"packageManager": "pnpm@12.15.0",
@@ -47,7 +47,7 @@
 		"leaflet": "^1.9.4",
 		"prettier": "^3.10.3",
 		"prettier-plugin-svelte": "^4.2.0",
-		"svelte": "^5.61.1",
+		"svelte": "^5.62.0",
 		"svelte-check": "^4.8.1",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3",
