@@ -41,6 +41,10 @@ export function createGet({
 				if (res.status === 404 && !retry404) throw error;
 			} catch (err) {
 				error = err;
+				// Node reports every connection failure as "fetch failed"; name the reason and host.
+				const reason = err.cause?.code ?? err.cause?.message;
+				if (reason)
+					error = new Error(`${err.message} (${reason}) ${new URL(url).host}`, { cause: err });
 				if (err.status === 404 && !retry404) throw err;
 			}
 			if (i + 1 < tries) {

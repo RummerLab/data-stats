@@ -11,8 +11,11 @@ import {
 	previousChunk,
 	groupTimes,
 	readChlorophyllGrids,
+	readChlorophyllWeeks,
+	readOisst,
 	OISST_MAX_LAG_DAYS
 } from './erddap.mjs';
+import { createGet } from './external-refresh.mjs';
 const csv = (value) =>
 	`time,zlev,latitude,longitude,sst\nUTC,m,degrees_north,degrees_east,degree_C\n2013-08-01T12:00:00Z,0,-17.625,210.125,${value}\n`;
 const options = {
@@ -251,4 +254,98 @@ test('chlorophyll fails when a response is missing part of a grid', async () => 
 		collectChlorophyll({ times, get: async () => chlorophyllCsv(times, 341) }),
 		/incomplete grid/
 	);
+});
+
+test('the chlorophyll week list survives a passing 404', async () => {
+	const replies = [
+		new Response('', { status: 404 }),
+		new Response('time\nUTC\n2013-07-30T12:00:00Z\n2013-08-06T12:00:00Z\n')
+	];
+	const get = createGet({ fetch: async () => replies.shift(), wait: async () => {} });
+	assert.deepEqual(await readChlorophyllWeeks({ base: 'https://example.test/chl.csv', get }), [
+		'2013-07-30T12:00:00Z',
+		'2013-08-06T12:00:00Z'
+	]);
+});
+
+/** Every day from start to end, all at one value. */
+function daily(start, end, value) {
+	const out = new Map();
+	for (let t = Date.parse(start); t <= Date.parse(end); t += 86_400_000)
+		out.set(new Date(t).toISOString().slice(0, 10), value);
+	return out;
+}
+
+/** ERD refuses every connection; PSL answers with `value` except on `without`. */
+function blockedErd({ value = 26, without } = {}) {
+	const urls = [];
+	const get = async (url) => {
+		urls.push(url);
+		if (url.includes('.pfeg.noaa.gov')) throw new Error('fetch failed');
+		const [, start, end] = url.match(/time_start=([\d-]{10}).*time_end=([\d-]{10})/);
+		return [
+			'time,station,latitude[unit="degrees_north"],longitude[unit="degrees_east"],sst[unit="degC"]',
+			...[...daily(start, end, value)]
+				.filter(([date]) => date !== without)
+				.map(([date, v]) => `${date}T00:00:00Z,Grid,-17.625,-149.875,${v}`)
+		].join('\n');
+	};
+	return { get, urls };
+}
+
+test('a blocked ERD costs one request, then PSL fills only missing final days', async () => {
+	const { get, urls } = blockedErd();
+	const previous = daily('2013-08-01', '2026-11-14', 25);
+	const rows = await readOisst({
+		previous,
+		start: '2013-08-01',
+		end: '2026-12-20',
+		get,
+		sleep: async () => {}
+	});
+	assert.equal(urls.filter((url) => url.includes('.pfeg.noaa.gov')).length, 1);
+	assert.equal(urls.length, 2);
+	assert.equal(rows.get('2026-11-14').sst, 25);
+	assert.equal(rows.get('2026-11-15').sst, 26);
+	assert.equal([...rows.keys()].sort().at(-1), '2026-11-20');
+});
+
+test('the PSL fallback skips the new year file until its days are final', async () => {
+	const { get, urls } = blockedErd();
+	const read = (end) =>
+		readOisst({
+			previous: daily('2026-08-01', '2026-11-30', 25),
+			start: '2026-08-01',
+			end,
+			get,
+			sleep: async () => {}
+		});
+	await read('2027-01-04');
+	assert.ok(!urls.some((url) => url.includes('sst.day.mean.2027')));
+	await read('2027-02-03');
+	assert.ok(urls.some((url) => url.includes('sst.day.mean.2027')));
+});
+
+test('the PSL fallback fails on a missing day', async () => {
+	for (const options of [{ without: '2026-11-16' }, { value: -9.96921e36 }])
+		await assert.rejects(
+			readOisst({
+				previous: daily('2026-08-01', '2026-11-14', 25),
+				start: '2026-08-01',
+				end: '2026-12-20',
+				get: blockedErd(options).get,
+				sleep: async () => {}
+			}),
+			/PSL OISST: missing daily value/
+		);
+});
+
+test('a chlorophyll pair that loses its connection is fetched week by week', async () => {
+	const times = chlorophyllOptions.times.slice(0, 2);
+	const get = async (url) => {
+		const [, start, end] = decodeURIComponent(url).match(/\[\(([^)]+)\):1:\(([^)]+)\)\]/);
+		if (start !== end) throw new Error('fetch failed');
+		return chlorophyllCsv([start]);
+	};
+	assert.equal((await collectChlorophyll({ times, get })).length, 2 * 342);
 });
