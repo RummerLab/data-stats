@@ -149,3 +149,15 @@ test('CLI reports a failed weather source and publishes tide data with a failing
 		rmSync(out, { recursive: true, force: true });
 	}
 });
+
+test('connection failures name the reason and the host', async () => {
+	const get = createGet({
+		fetch: async () => {
+			throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+		},
+		wait: async () => {}
+	});
+	await assert.rejects(get('https://example.test/data?x=1', { tries: 1 }), {
+		message: 'fetch failed (ECONNRESET) example.test'
+	});
+});

@@ -10,7 +10,7 @@
  * Sources (all free, no API key):
  * - Open-Meteo Historical Weather API (ERA5 / ERA5-Land reanalysis, CC BY 4.0)
  * - Open-Meteo Marine API with `models=era5_ocean` (waves, swell)
- * - NOAA OISST v2.1 daily SST via NOAA CoastWatch ERDDAP
+ * - NOAA OISST v2.1 daily SST via NOAA CoastWatch ERDDAP (NOAA PSL THREDDS when that is down)
  * - NOAA Coral Reef Watch 5 km daily heat stress via PacIOOS ERDDAP
  * - NOAA S-NPP VIIRS weekly chlorophyll-a (NOAA STAR / CoastWatch ERDDAP), offshore ring (#23)
  * - UHSLC fast-delivery hourly sea level, Papeete (station 015)
@@ -32,12 +32,11 @@ import { createGet, refreshJobs, sleep, WEATHER_CHUNK_DELAY_MS } from './externa
 
 import {
 	readSeries,
-	validateDaily,
+	readOisst,
 	chunks,
 	monthChunks,
-	previousChunk,
 	readChlorophyllGrids,
-	OISST_MAX_LAG_DAYS
+	readChlorophyllWeeks
 } from './erddap.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -199,90 +198,6 @@ function upsertOceanColumns(updates) {
 	);
 }
 
-// OISST uses 0–360° longitude and a surface zlev dimension.
-async function fetchOisst(end) {
-	const previous = previousOisst();
-	const chunkList = chunks(START, end, OISST_MAX_LAG_DAYS);
-	const rows = new Map();
-	// upwell only redirects this dataset to coastwatch.pfeg; asking there directly skips a host
-	// that answered GitHub's runners with 403 on 24 Nov 2026. Historical chunks that still 403 or
-	// time out keep the previous snapshot when it has any values in that range.
-	for (const [i, [start, stop]] of chunkList.entries()) {
-		const final = i === chunkList.length - 1;
-		try {
-			const part = await readSeries({
-				base: 'https://coastwatch.pfeg.noaa.gov/erddap',
-				dataset: 'ncdcOisst21Agg',
-				vars: ['sst'],
-				lat: -17.625,
-				lon: 210.125,
-				zlev: true,
-				chunks: [[start, stop]],
-				latest: final,
-				get,
-				sleep
-			});
-			for (const [date, record] of part) rows.set(date, record);
-		} catch (err) {
-			if (final) throw err;
-			const kept = previousChunk(previous, start, stop);
-			if (!kept) throw err;
-			console.warn(
-				`[external] OISST ${start}–${stop}: kept previous snapshot (${err.message ?? err})`
-			);
-			for (const [date, record] of kept) rows.set(date, record);
-		}
-	}
-	// The legacy aggregation omits some archived dates. Recover those from NOAA's
-	// complete OISST v2.1 final-product mirror, never interpolate or invent values.
-	// If upwell refuses, a gap day keeps the value an earlier run recovered from that mirror.
-	const mirror = 'https://upwell.pfeg.noaa.gov/erddap/griddap/oisst_rclone.csv';
-	// The mirror lags too: a hole after its newest day stays blank until a later run fills it.
-	let mirrorLast;
-	try {
-		const newest = (await get(`${mirror}?time%5B(last)%5D`)).trim().split(/\r?\n/)[2] ?? '';
-		if (/^\d{4}-\d{2}-\d{2}T/.test(newest)) mirrorLast = newest.slice(0, 10);
-	} catch (err) {
-		console.warn(`[external] oisst_rclone: newest day unknown (${err.message})`);
-	}
-	const last = [...rows.keys()].sort().at(-1);
-	for (let t = Date.parse(START); t <= Date.parse(last); t += 86400000) {
-		const date = new Date(t).toISOString().slice(0, 10);
-		if (rows.get(date)?.sst != null) continue;
-		if (mirrorLast && date > mirrorLast) {
-			const kept = previous.get(date);
-			console.warn(
-				`[external] OISST ${date}: not in the mirror yet (newest ${mirrorLast}); ${kept == null ? 'left blank' : 'kept previous snapshot value'}`
-			);
-			rows.set(date, { sst: kept ?? null });
-			continue;
-		}
-		let recovered;
-		try {
-			const series = await readSeries({
-				base: 'https://upwell.pfeg.noaa.gov/erddap',
-				dataset: 'oisst_rclone',
-				vars: ['sst'],
-				lat: -17.625,
-				lon: 210.125,
-				zlev: true,
-				chunks: [[date, date]],
-				latest: false,
-				get,
-				sleep
-			});
-			recovered = series.get(date);
-		} catch (err) {
-			if (!previous.has(date)) throw err;
-			console.warn(`[external] OISST ${date}: kept previous snapshot value (${err.message})`);
-			recovered = { sst: previous.get(date) };
-		}
-		rows.set(date, recovered);
-	}
-	validateDaily(rows, 'sst', START, end, { pendingAfter: mirrorLast });
-	return rows;
-}
-
 /** OISST values already published in external/ocean-daily.csv, by date. */
 function previousOisst() {
 	const out = new Map();
@@ -303,7 +218,13 @@ function previousOisst() {
 }
 
 async function oisst() {
-	const values = await fetchOisst(daysAgo(2));
+	const values = await readOisst({
+		previous: previousOisst(),
+		start: START,
+		end: daysAgo(2),
+		get,
+		sleep
+	});
 	const updates = new Map();
 	for (const [date, record] of values) updates.set(date, { oisst: fmt(record.sst) });
 	upsertOceanColumns(updates);
@@ -457,12 +378,7 @@ async function chlorophyll() {
 	// the server 2–4 s, more when it is busy: a half-year always failed and single months took
 	// 8–17 s, so one still failed five times in a row. The week list comes first (ERDDAP answers
 	// 404 to an end past its newest week). Any failure keeps the old file.
-	const times = (await get(`${base}?time%5B(2013-07-28T00:00:00Z):1:(last)%5D`))
-		.trim()
-		.split(/\r?\n/)
-		.slice(2);
-	if (!times.length || !times.every((t) => /^\d{4}-\d{2}-\d{2}T[\d:]+Z$/.test(t)))
-		throw new Error('chlorophyll: unreadable week list');
+	const times = await readChlorophyllWeeks({ base, get });
 	for await (const line of readChlorophyllGrids({
 		base,
 		times,
