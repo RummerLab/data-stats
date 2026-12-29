@@ -23,12 +23,18 @@
  * Output files are small CSVs (hourly series gzipped) committed to the repo, so the app and CI
  * never need network access. No spreadsheet data is read or sent anywhere.
  */
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-import { createGet, refreshJobs, sleep, WEATHER_CHUNK_DELAY_MS } from './external-refresh.mjs';
+import {
+	createGet,
+	overdueSources,
+	refreshJobs,
+	sleep,
+	WEATHER_CHUNK_DELAY_MS
+} from './external-refresh.mjs';
 
 import {
 	readSeries,
@@ -41,6 +47,10 @@ import {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = process.env.EXTERNAL_DIR || join(root, 'external');
+// Last successful refresh per source. Kept out of external/, whose contents trigger cache rebuilds.
+const STATUS = process.env.EXTERNAL_DIR
+	? join(OUT, 'refresh-status.json')
+	: join(root, 'scripts', 'external-status.json');
 const START = '2013-08-01';
 const LAT = -17.53;
 const LON = -149.83;
@@ -614,15 +624,28 @@ const selected = Object.fromEntries(
 		])
 );
 const failed = await refreshJobs(OUT, selected);
+
+const today = daysAgo(0);
+const lastRefreshed = existsSync(STATUS) ? JSON.parse(readFileSync(STATUS, 'utf8')) : {};
+for (const name of Object.keys(selected)) if (!failed.includes(name)) lastRefreshed[name] = today;
+writeFileSync(STATUS, JSON.stringify(lastRefreshed, null, '\t') + '\n');
+const overdue = overdueSources(failed, lastRefreshed, today);
+for (const name of failed)
+	console.log(
+		`::${overdue.includes(name) ? 'error' : 'warning'}::${name} failed and kept its previous snapshot (last refreshed ${lastRefreshed[name] ?? 'never'})`
+	);
+if (process.env.GITHUB_OUTPUT)
+	appendFileSync(process.env.GITHUB_OUTPUT, `failed=${failed.join(', ')}\n`);
 if (process.env.GITHUB_STEP_SUMMARY) {
 	appendFileSync(
 		process.env.GITHUB_STEP_SUMMARY,
 		`## Environmental refresh\n\n${Object.keys(selected)
 			.map(
 				(name) =>
-					`- ${name}: ${failed.includes(name) ? 'FAILED — retained previous snapshot; see fetch log' : 'refreshed'}`
+					`- ${name}: ${failed.includes(name) ? `FAILED — retained previous snapshot, last refreshed ${lastRefreshed[name] ?? 'never'}; see fetch log` : 'refreshed'}`
 			)
 			.join('\n')}\n`
 	);
 }
-if (failed.length) process.exitCode = 1;
+// One or two missed weeks are only a warning: the next run usually catches up.
+if (overdue.length) process.exitCode = 1;

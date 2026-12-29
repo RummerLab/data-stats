@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createGet, refreshJobs } from './external-refresh.mjs';
+import { createGet, overdueSources, refreshJobs } from './external-refresh.mjs';
 
 for (const [header, expected] of [
 	[null, 60_000],
@@ -113,42 +113,78 @@ test('failed source retains all old files while other sources publish and report
 	}
 });
 
-test('CLI reports a failed weather source and publishes tide data with a failing exit status', async () => {
-	const { spawnSync } = await import('node:child_process');
-	const { gunzipSync } = await import('node:zlib');
-	const out = mkdtempSync(join(tmpdir(), 'external-cli-'));
-	try {
-		writeFileSync(join(out, 'weather-daily.csv'), 'old weather');
-		const mock = `globalThis.fetch = async (url) => {
-			if (url.includes('archive-api.open-meteo.com')) return new Response('', { status: 404 });
-			if (url.includes('/h015.csv')) return new Response('2026,11,1,12,1000');
-			throw new Error('Unexpected request: ' + url);
-		};`;
-		const summary = join(out, 'summary.md');
-		const result = spawnSync(
-			process.execPath,
-			[
-				'--import',
-				`data:text/javascript,${encodeURIComponent(mock)}`,
-				'scripts/fetch-external.mjs',
-				'--only=weather,tide'
-			],
-			{ encoding: 'utf8', env: { ...process.env, EXTERNAL_DIR: out, GITHUB_STEP_SUMMARY: summary } }
-		);
-		assert.equal(result.status, 1, result.stderr);
-		assert.match(result.stdout, /weather: FAILED/);
-		assert.match(result.stdout, /tide: refreshed/);
-		assert.equal(readFileSync(join(out, 'weather-daily.csv'), 'utf8'), 'old weather');
-		assert.match(
-			gunzipSync(readFileSync(join(out, 'tide-papeete-hourly.csv.gz'))).toString(),
-			/2026-11-01T02,1000/
-		);
-		assert.match(readFileSync(summary, 'utf8'), /weather: FAILED/);
-		assert.match(readFileSync(summary, 'utf8'), /tide: refreshed/);
-	} finally {
-		rmSync(out, { recursive: true, force: true });
-	}
+test('a source is overdue from the third weekly miss, or without a recorded refresh', () => {
+	const last = { tide: '2026-12-29', climate: '2026-12-29' };
+	assert.deepEqual(overdueSources(['tide'], last, '2027-01-05'), []);
+	assert.deepEqual(overdueSources(['tide'], last, '2027-01-13'), []);
+	assert.deepEqual(overdueSources(['tide'], last, '2027-01-18'), ['tide']);
+	assert.deepEqual(overdueSources(['new'], last, '2027-01-05'), ['new']);
+	assert.deepEqual(overdueSources([], last, '2028-01-01'), []);
 });
+
+for (const { name, daysSince, exit, level } of [
+	{ name: 'warns about a one-off weather failure', daysSince: 7, exit: 0, level: 'warning' },
+	{ name: 'fails when weather is overdue', daysSince: 21, exit: 1, level: 'error' }
+]) {
+	test(`CLI ${name} and publishes tide data`, async () => {
+		const { spawnSync } = await import('node:child_process');
+		const { gunzipSync } = await import('node:zlib');
+		const out = mkdtempSync(join(tmpdir(), 'external-cli-'));
+		const day = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+		try {
+			writeFileSync(join(out, 'weather-daily.csv'), 'old weather');
+			const status = join(out, 'refresh-status.json');
+			writeFileSync(
+				status,
+				JSON.stringify({ weather: day(daysSince), tide: day(7), school: day(7) })
+			);
+			const mock = `globalThis.fetch = async (url) => {
+				if (url.includes('archive-api.open-meteo.com')) return new Response('', { status: 404 });
+				if (url.includes('/h015.csv')) return new Response('2026,11,1,12,1000');
+				throw new Error('Unexpected request: ' + url);
+			};`;
+			const summary = join(out, 'summary.md');
+			const output = join(out, 'output.txt');
+			const result = spawnSync(
+				process.execPath,
+				[
+					'--import',
+					`data:text/javascript,${encodeURIComponent(mock)}`,
+					'scripts/fetch-external.mjs',
+					'--only=weather,tide'
+				],
+				{
+					encoding: 'utf8',
+					env: {
+						...process.env,
+						EXTERNAL_DIR: out,
+						GITHUB_STEP_SUMMARY: summary,
+						GITHUB_OUTPUT: output
+					}
+				}
+			);
+			assert.equal(result.status, exit, result.stderr);
+			assert.match(result.stdout, /weather: FAILED/);
+			assert.match(result.stdout, new RegExp(`^::${level}::weather failed`, 'm'));
+			assert.match(result.stdout, /tide: refreshed/);
+			assert.equal(readFileSync(join(out, 'weather-daily.csv'), 'utf8'), 'old weather');
+			assert.match(
+				gunzipSync(readFileSync(join(out, 'tide-papeete-hourly.csv.gz'))).toString(),
+				/2026-11-01T02,1000/
+			);
+			assert.match(readFileSync(summary, 'utf8'), /weather: FAILED/);
+			assert.match(readFileSync(summary, 'utf8'), /tide: refreshed/);
+			assert.equal(readFileSync(output, 'utf8'), 'failed=weather\n');
+			// Only the refreshed source gets today's date.
+			const saved = JSON.parse(readFileSync(status, 'utf8'));
+			assert.equal(saved.weather, day(daysSince));
+			assert.ok(saved.tide >= day(1));
+			assert.equal(saved.school, day(7));
+		} finally {
+			rmSync(out, { recursive: true, force: true });
+		}
+	});
+}
 
 test('connection failures name the reason and the host', async () => {
 	const get = createGet({

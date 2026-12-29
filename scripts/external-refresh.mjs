@@ -56,6 +56,20 @@ export function createGet({
 	};
 }
 
+/**
+ * A failed source is only a warning until its last successful refresh is this old. With weekly
+ * runs that is the third miss in a row (21 days; the second is 14), whatever hour GitHub starts them.
+ */
+export const OVERDUE_DAYS = 18;
+
+/** Failed sources not refreshed for OVERDUE_DAYS, or with no successful refresh on record. */
+export function overdueSources(failed, lastRefreshed, today) {
+	return failed.filter((name) => {
+		const days = (Date.parse(today) - Date.parse(lastRefreshed[name])) / 86_400_000;
+		return !(days < OVERDUE_DAYS);
+	});
+}
+
 /** Fetch into staging so a failed source never publishes its partially written files. */
 export async function refreshJobs(out, jobs, { report = console.log } = {}) {
 	const failed = [];
