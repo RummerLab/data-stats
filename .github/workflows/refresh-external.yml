@@ -85,18 +85,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
-          FETCH_OUTCOME: ${{ steps.fetch.outcome }}
+          FAILED: ${{ steps.fetch.outputs.failed }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add external package.json
+          git add external scripts/external-status.json package.json
           # Name what changed: after a partial refresh, not every source was updated (#159).
           FILES="$(git diff --cached --name-only -- external | sed 's#^external/##' | paste -sd, - | sed 's/,/, /g')"
           NOTES="Weekly refresh of the environmental snapshots. Updated: ${FILES}."
-          if [ "$FETCH_OUTCOME" = "failure" ]; then
-            NOTES="${NOTES} Some sources failed and kept their previous snapshot; see ${RUN_URL}."
+          if [ -n "$FAILED" ]; then
+            NOTES="${NOTES} Failed and kept the previous snapshot: ${FAILED}; see ${RUN_URL}."
           fi
           git commit -m "chore(data): weekly environmental data refresh (v${VERSION})"
           git pull --rebase origin main
@@ -114,7 +114,9 @@ jobs:
     with:
       ref: v${{ needs.refresh.outputs.version }}
 
-  # Wait for the release/image before surfacing partial failure. Otherwise a failed
+  # The fetch step fails only when a source is overdue (three weekly misses in a row) or the
+  # script crashes; a shorter outage is a warning on a green run.
+  # Wait for the release/image before surfacing the failure. Otherwise a failed
   # refresh dependency would skip Docker and leave successful snapshots undeployed.
   report:
     needs: [refresh, docker]
@@ -123,5 +125,5 @@ jobs:
     steps:
       - name: Report source failures
         run: |
-          echo "::error::Some environmental sources failed. See the refresh job summary and fetch log. Successful snapshots were eligible for release; failed sources retained their previous snapshots."
+          echo "::error::An environmental source is overdue, or the fetch script crashed. See the refresh job summary and fetch log. Successful snapshots were eligible for release; failed sources retained their previous snapshots."
           exit 1

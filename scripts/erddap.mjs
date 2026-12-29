@@ -1,13 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const OISST_MAX_LAG_DAYS = 17;
-
-/**
- * PSL's copy carries preliminary values that change when the final product replaces them. On
- * 22 Dec 2026 it differed from the final series up to 23 days back, so only older days are used.
- */
-export const PSL_FINAL_AFTER_DAYS = 30;
+/** Final OISST lags about two weeks and ERD's mirror up to two more; older than this gets a warning. */
+export const OISST_WARN_LAG_DAYS = 30;
 
 /** Published chlorophyll weeks. CoastWatch also answers 404 while it is reloading a dataset. */
 export async function readChlorophyllWeeks({ base, get }) {
@@ -86,19 +81,8 @@ export async function* readChlorophyllGrids({ base, times, get, sleep, cacheDir 
 const DAY_MS = 86_400_000;
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
 
-/** Merge trailing chunks so the request ending at `last` covers the publication-lag window. */
-function mergeLagWindow(out, end, lagDays) {
-	if (!lagDays) return out;
-	const earliest = Date.parse(end) - lagDays * DAY_MS;
-	while (out.length > 1 && Date.parse(out.at(-1)[0]) > earliest) {
-		const tail = out.pop();
-		out.at(-1)[1] = tail[1];
-	}
-	return out;
-}
-
 /** Yearly [start, end] chunks between two ISO dates. */
-export function chunks(start, end, lagDays = 0) {
+export function chunks(start, end) {
 	const out = [];
 	let y = Number(start.slice(0, 4));
 	const endY = Number(end.slice(0, 4));
@@ -107,13 +91,11 @@ export function chunks(start, end, lagDays = 0) {
 		const e = y === endY ? end : `${y}-12-31`;
 		out.push([s, e]);
 	}
-	// Keep the entire publication-lag window in the request ending at `last`.
-	// In early January, December 31 may still be outside the published time axis.
-	return mergeLagWindow(out, end, lagDays);
+	return out;
 }
 
 /** Monthly [start, end] chunks between two ISO dates (PacIOOS CRW yearly requests time out). */
-export function monthChunks(start, end, lagDays = 0) {
+export function monthChunks(start, end) {
 	const out = [];
 	let t = Date.parse(start);
 	const last = Date.parse(end);
@@ -126,26 +108,7 @@ export function monthChunks(start, end, lagDays = 0) {
 		out.push([s, e]);
 		t = Date.UTC(y, m, 1); // first day of next month
 	}
-	return mergeLagWindow(out, end, lagDays);
-}
-
-/**
- * Copy published OISST values for [start, end]. Days the snapshot already lacked stay null so
- * gap recovery can still ask the mirror. Returns null when the snapshot has nothing in range.
- * Used when a historical OISST chunk is blocked (403) or times out.
- */
-export function previousChunk(previous, start, end) {
-	const out = new Map();
-	let n = 0;
-	for (let t = Date.parse(start); t <= Date.parse(end); t += DAY_MS) {
-		const date = isoDay(t);
-		const v = previous.get(date);
-		if (Number.isFinite(v)) {
-			out.set(date, { sst: v });
-			n++;
-		} else out.set(date, { sst: null });
-	}
-	return n ? out : null;
+	return out;
 }
 
 /** [first, last] of each run of `size` published time steps (requests by step, not by date). */
@@ -213,154 +176,70 @@ export async function readSeries({
 	return rows;
 }
 
-/** OISST must be continuous; allow two weeks for the final product plus three days for its ERDDAP mirror. */
-export function validateDaily(rows, variable, start, end, { pendingAfter } = {}) {
-	const dates = [...rows.keys()].sort();
-	const last = dates.at(-1);
-	const day = 86400000;
-	if (!last || Date.parse(end) - Date.parse(last) > OISST_MAX_LAG_DAYS * day)
-		throw new Error('OISST: stale or absent series');
-	for (let t = Date.parse(start); t <= Date.parse(last); t += day) {
-		const date = new Date(t).toISOString().slice(0, 10);
-		// A hole after the mirror's newest day can't be recovered yet: it stays blank until a
-		// later run. Older holes are outages.
-		if (pendingAfter && date > pendingAfter) continue;
-		if (!Number.isFinite(rows.get(date)?.[variable]))
-			throw new Error(`OISST: missing daily value ${date}`);
+/** Contiguous [start, end] runs of sorted ISO dates, split at month ends. */
+export function dayRuns(dates) {
+	const out = [];
+	for (const date of dates) {
+		const run = out.at(-1);
+		if (run && Date.parse(date) - Date.parse(run[1]) === DAY_MS && date.slice(8) !== '01')
+			run[1] = date;
+		else out.push([date, date]);
 	}
+	return out;
 }
 
 /**
- * Daily OISST since `start`. ERD's ERDDAP hosts (*.pfeg.noaa.gov) can be unreachable for a whole
- * run, so when they fail the missing days come from NOAA PSL's copy instead.
+ * Final daily OISST not yet in the snapshot, from ERD's mirror of NOAA's files. The mirror's own
+ * time axis decides what to ask for: NOAA sometimes never finalises a day (15 Nov 2026 exists
+ * only as a preliminary file), and ERDDAP answers a request for a missing day with its neighbour.
+ * Such days stay blank until they are published; never interpolate or use preliminary values.
  */
-export async function readOisst({ previous, start, end, get, sleep }) {
-	try {
-		return await readErdOisst({ previous, start, end, get, sleep });
-	} catch (err) {
-		console.warn(`[external] OISST: ERD unavailable (${err.message}); trying NOAA PSL`);
-		return await readPslOisst({ previous, start, end, get, sleep });
-	}
-}
+export async function readNewOisst({ previous, start, end, get, sleep }) {
+	const base = 'https://upwell.pfeg.noaa.gov/erddap';
+	const dataset = 'oisst_rclone';
+	const text = await get(`${base}/griddap/${dataset}.csv?time%5B(${start}T12:00:00Z):1:(last)%5D`, {
+		retry404: true
+	});
+	const [header, , ...times] = text.trim().split(/\r?\n/);
+	if (
+		header !== 'time' ||
+		!times.length ||
+		!times.every((t) => /^\d{4}-\d{2}-\d{2}T12:00:00Z$/.test(t))
+	)
+		throw new Error('OISST: unreadable time axis');
+	const published = new Set(times.map((t) => t.slice(0, 10)));
+	const newest = [...published].sort().at(-1);
 
-/** ERD's aggregation, with its gaps recovered from ERD's own mirror. */
-async function readErdOisst({ previous, start: first, end, get, sleep }) {
-	const chunkList = chunks(first, end, OISST_MAX_LAG_DAYS);
+	const holes = [];
+	for (let t = Date.parse(start); t <= Date.parse(newest); t += DAY_MS)
+		if (!published.has(isoDay(t)) && !previous.has(isoDay(t))) holes.push(isoDay(t));
+	if (holes.length)
+		console.warn(`[external] OISST: no final value published for ${holes.join(', ')}; left blank`);
+	if (Date.parse(end) - Date.parse(newest) > OISST_WARN_LAG_DAYS * DAY_MS)
+		console.warn(`::warning::OISST has published nothing newer than ${newest}`);
+
+	const wanted = [...published].filter((date) => !previous.has(date)).sort();
 	const rows = new Map();
-	// The newest chunk goes first: it is the only one that must succeed, so an outage
-	// shows in a minute or so instead of retrying every historical year. Historical chunks that
-	// fail keep the previous snapshot when it has any values in that range.
-	for (const [i, [start, stop]] of [...chunkList.entries()].reverse()) {
-		const final = i === chunkList.length - 1;
-		try {
-			// OISST uses 0–360° longitude and a surface zlev dimension.
-			const part = await readSeries({
-				base: 'https://coastwatch.pfeg.noaa.gov/erddap',
-				dataset: 'ncdcOisst21Agg',
-				vars: ['sst'],
-				lat: -17.625,
-				lon: 210.125,
-				zlev: true,
-				chunks: [[start, stop]],
-				latest: final,
-				get,
-				sleep
-			});
-			for (const [date, record] of part) rows.set(date, record);
-		} catch (err) {
-			if (final) throw err;
-			const kept = previousChunk(previous, start, stop);
-			if (!kept) throw err;
-			console.warn(
-				`[external] OISST ${start}–${stop}: kept previous snapshot (${err.message ?? err})`
-			);
-			for (const [date, record] of kept) rows.set(date, record);
-		}
-	}
-	// The legacy aggregation omits some archived dates. Recover those from NOAA's
-	// complete OISST v2.1 final-product mirror, never interpolate or invent values.
-	// If upwell refuses, a gap day keeps the value an earlier run recovered from that mirror.
-	const mirror = 'https://upwell.pfeg.noaa.gov/erddap/griddap/oisst_rclone.csv';
-	// The mirror lags too: a hole after its newest day stays blank until a later run fills it.
-	let mirrorLast;
-	try {
-		const newest = (await get(`${mirror}?time%5B(last)%5D`)).trim().split(/\r?\n/)[2] ?? '';
-		if (/^\d{4}-\d{2}-\d{2}T/.test(newest)) mirrorLast = newest.slice(0, 10);
-	} catch (err) {
-		console.warn(`[external] oisst_rclone: newest day unknown (${err.message})`);
-	}
-	const last = [...rows.keys()].sort().at(-1);
-	for (let t = Date.parse(first); t <= Date.parse(last); t += DAY_MS) {
-		const date = isoDay(t);
-		if (rows.get(date)?.sst != null) continue;
-		if (mirrorLast && date > mirrorLast) {
-			const kept = previous.get(date);
-			console.warn(
-				`[external] OISST ${date}: not in the mirror yet (newest ${mirrorLast}); ${kept == null ? 'left blank' : 'kept previous snapshot value'}`
-			);
-			rows.set(date, { sst: kept ?? null });
-			continue;
-		}
-		let recovered;
-		try {
-			const series = await readSeries({
-				base: 'https://upwell.pfeg.noaa.gov/erddap',
-				dataset: 'oisst_rclone',
-				vars: ['sst'],
-				lat: -17.625,
-				lon: 210.125,
-				zlev: true,
-				chunks: [[date, date]],
-				latest: false,
-				get,
-				sleep
-			});
-			recovered = series.get(date);
-		} catch (err) {
-			if (!previous.has(date)) throw err;
-			console.warn(`[external] OISST ${date}: kept previous snapshot value (${err.message})`);
-			recovered = { sst: previous.get(date) };
-		}
-		rows.set(date, recovered);
-	}
-	validateDaily(rows, 'sst', first, end, { pendingAfter: mirrorLast });
-	return rows;
-}
-
-/**
- * NOAA PSL's yearly files of the same product and grid cell. Published values are kept as they
- * are and only missing days old enough to be final are added. Every such day must be present.
- */
-async function readPslOisst({ previous, start, end, get, sleep }) {
-	const rows = new Map([...previous].map(([date, sst]) => [date, { sst }]));
-	const cutoff = isoDay(Date.parse(end) - PSL_FINAL_AFTER_DAYS * DAY_MS);
-	const missing = [];
-	for (let t = Date.parse(start); t <= Date.parse(cutoff); t += DAY_MS)
-		if (!previous.has(isoDay(t))) missing.push(isoDay(t));
-	for (const year of new Set(missing.map((date) => date.slice(0, 4)))) {
-		const wanted = missing.filter((date) => date.startsWith(year));
-		const text = await get(
-			`https://psl.noaa.gov/thredds/ncss/grid/Datasets/noaa.oisst.v2.highres/sst.day.mean.${year}.nc` +
-				`?var=sst&latitude=-17.625&longitude=210.125&time_start=${wanted[0]}T00:00:00Z` +
-				`&time_end=${wanted.at(-1)}T23:59:59Z&accept=csv`
-		);
-		const [header, ...lines] = text.trim().split(/\r?\n/);
-		if (!/^time,.*,sst\[unit="degC"\]$/.test(header))
-			throw new Error('PSL OISST: unexpected header');
-		const values = new Map(
-			lines.map((line) => {
-				const cells = line.split(',');
-				return [cells[0].slice(0, 10), cells.at(-1).trim() ? Number(cells.at(-1)) : NaN];
-			})
-		);
+	if (wanted.length) {
+		// OISST uses 0–360° longitude and a surface dimension.
+		const series = await readSeries({
+			base,
+			dataset,
+			vars: ['sst'],
+			lat: -17.625,
+			lon: 210.125,
+			zlev: true,
+			chunks: dayRuns(wanted),
+			latest: false,
+			get,
+			sleep
+		});
 		for (const date of wanted) {
-			const sst = values.get(date);
-			// The file's missing value is −9.97e36.
-			if (!(sst > -3 && sst < 45)) throw new Error(`PSL OISST: missing daily value ${date}`);
-			rows.set(date, { sst });
+			const record = series.get(date);
+			if (!Number.isFinite(record?.sst)) throw new Error(`OISST: missing daily value ${date}`);
+			rows.set(date, record);
 		}
-		await sleep(1000);
 	}
-	console.log(`[external] OISST: added ${missing.length} days from NOAA PSL (final to ${cutoff})`);
+	console.log(`[external] OISST: ${rows.size} new days (newest published ${newest})`);
 	return rows;
 }

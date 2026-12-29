@@ -5,15 +5,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
 	readSeries,
-	validateDaily,
-	chunks,
 	monthChunks,
-	previousChunk,
 	groupTimes,
 	readChlorophyllGrids,
 	readChlorophyllWeeks,
-	readOisst,
-	OISST_MAX_LAG_DAYS
+	readNewOisst,
+	dayRuns
 } from './erddap.mjs';
 import { createGet } from './external-refresh.mjs';
 const csv = (value) =>
@@ -94,69 +91,6 @@ test('rejects completely absent series', async () => {
 	);
 });
 
-test('daily validation rejects holes and stale tails', () => {
-	const rows = new Map([
-		['2013-08-01', { sst: 25 }],
-		['2013-08-03', { sst: 26 }]
-	]);
-	assert.throws(() => validateDaily(rows, 'sst', '2013-08-01', '2013-08-04'), /missing daily/);
-	assert.throws(() => validateDaily(rows, 'sst', '2013-08-01', '2014-01-01'), /stale/);
-	rows.set('2013-08-02', { sst: 25.5 });
-	assert.doesNotThrow(() => validateDaily(rows, 'sst', '2013-08-01', '2013-08-04'));
-});
-
-test('daily validation allows only holes the mirror has not published yet', () => {
-	const rows = new Map([
-		['2013-08-01', { sst: 25 }],
-		['2013-08-02', { sst: null }],
-		['2013-08-03', { sst: 26 }]
-	]);
-	const check = (pendingAfter) =>
-		validateDaily(rows, 'sst', '2013-08-01', '2013-08-04', { pendingAfter });
-	assert.doesNotThrow(() => check('2013-08-01'));
-	assert.throws(() => check('2013-08-02'), /missing daily value 2013-08-02/);
-	assert.throws(() => check(undefined), /missing daily/);
-});
-
-test('bounded mirror recovery requests only the missing date', async () => {
-	let url;
-	await readSeries({
-		...options,
-		chunks: [['2013-08-01', '2013-08-01']],
-		latest: false,
-		get: async (u) => {
-			url = u;
-			return csv('25');
-		}
-	});
-	assert.ok(!url.includes('(last)'));
-	assert.ok(url.includes('(2013-08-01T12:00:00Z):1:(2013-08-01T12:00:00Z)'));
-});
-
-for (const end of ['2027-01-01', '2027-01-17', '2027-01-18']) {
-	test(`publication lag across New Year (${end}) retains the published December tail`, async () => {
-		const last = new Date(Date.parse(end) - OISST_MAX_LAG_DAYS * 86400000)
-			.toISOString()
-			.slice(0, 10);
-		const start = '2026-12-01';
-		const rows = await readSeries({
-			...options,
-			chunks: chunks(start, end, OISST_MAX_LAG_DAYS),
-			get: async (url) => {
-				const [, from, stop] = decodeURIComponent(url).match(/\[\(([^)]+)\):1:\(([^)]+)\)\]/);
-				const until = stop === 'last' ? last : stop.slice(0, 10);
-				if (from.slice(0, 10) > last || until > last) throw new Error('404 outside time axis');
-				const lines = [];
-				for (let t = Date.parse(from); t <= Date.parse(until + 'T12:00:00Z'); t += 86400000)
-					lines.push(`${new Date(t).toISOString()},0,-17.625,210.125,25`);
-				return csv('25').split('\n').slice(0, 2).join('\n') + '\n' + lines.join('\n');
-			}
-		});
-		assert.doesNotThrow(() => validateDaily(rows, 'sst', start, end));
-		assert.equal([...rows.keys()].sort().at(-1), last);
-	});
-}
-
 test('time groups cover every published step once, with a short last group', () => {
 	const times = ['2023-06-04', '2023-06-11', '2023-06-18', '2023-06-25', '2023-07-09'];
 	assert.deepEqual(groupTimes(times, 2), [
@@ -167,27 +101,12 @@ test('time groups cover every published step once, with a short last group', () 
 	assert.deepEqual(groupTimes([], 2), []);
 });
 
-test('monthChunks splits years into calendar months and merges a lag window', () => {
+test('monthChunks splits years into calendar months', () => {
 	assert.deepEqual(monthChunks('2013-08-01', '2013-10-15'), [
 		['2013-08-01', '2013-08-31'],
 		['2013-09-01', '2013-09-30'],
 		['2013-10-01', '2013-10-15']
 	]);
-	assert.deepEqual(monthChunks('2026-12-20', '2027-01-10', OISST_MAX_LAG_DAYS), [
-		['2026-12-20', '2027-01-10']
-	]);
-});
-
-test('previousChunk keeps published OISST days and leaves known gaps null', () => {
-	const previous = new Map([
-		['2013-08-01', 25.1],
-		['2013-08-03', 25.3]
-	]);
-	const kept = previousChunk(previous, '2013-08-01', '2013-08-03');
-	assert.equal(kept.get('2013-08-01').sst, 25.1);
-	assert.equal(kept.get('2013-08-02').sst, null);
-	assert.equal(kept.get('2013-08-03').sst, 25.3);
-	assert.equal(previousChunk(new Map(), '2013-08-01', '2013-08-03'), null);
 });
 
 const chlorophyllOptions = {
@@ -276,70 +195,6 @@ function daily(start, end, value) {
 	return out;
 }
 
-/** ERD refuses every connection; PSL answers with `value` except on `without`. */
-function blockedErd({ value = 26, without } = {}) {
-	const urls = [];
-	const get = async (url) => {
-		urls.push(url);
-		if (url.includes('.pfeg.noaa.gov')) throw new Error('fetch failed');
-		const [, start, end] = url.match(/time_start=([\d-]{10}).*time_end=([\d-]{10})/);
-		return [
-			'time,station,latitude[unit="degrees_north"],longitude[unit="degrees_east"],sst[unit="degC"]',
-			...[...daily(start, end, value)]
-				.filter(([date]) => date !== without)
-				.map(([date, v]) => `${date}T00:00:00Z,Grid,-17.625,-149.875,${v}`)
-		].join('\n');
-	};
-	return { get, urls };
-}
-
-test('a blocked ERD costs one request, then PSL fills only missing final days', async () => {
-	const { get, urls } = blockedErd();
-	const previous = daily('2013-08-01', '2026-11-14', 25);
-	const rows = await readOisst({
-		previous,
-		start: '2013-08-01',
-		end: '2026-12-20',
-		get,
-		sleep: async () => {}
-	});
-	assert.equal(urls.filter((url) => url.includes('.pfeg.noaa.gov')).length, 1);
-	assert.equal(urls.length, 2);
-	assert.equal(rows.get('2026-11-14').sst, 25);
-	assert.equal(rows.get('2026-11-15').sst, 26);
-	assert.equal([...rows.keys()].sort().at(-1), '2026-11-20');
-});
-
-test('the PSL fallback skips the new year file until its days are final', async () => {
-	const { get, urls } = blockedErd();
-	const read = (end) =>
-		readOisst({
-			previous: daily('2026-08-01', '2026-11-30', 25),
-			start: '2026-08-01',
-			end,
-			get,
-			sleep: async () => {}
-		});
-	await read('2027-01-04');
-	assert.ok(!urls.some((url) => url.includes('sst.day.mean.2027')));
-	await read('2027-02-03');
-	assert.ok(urls.some((url) => url.includes('sst.day.mean.2027')));
-});
-
-test('the PSL fallback fails on a missing day', async () => {
-	for (const options of [{ without: '2026-11-16' }, { value: -9.96921e36 }])
-		await assert.rejects(
-			readOisst({
-				previous: daily('2026-08-01', '2026-11-14', 25),
-				start: '2026-08-01',
-				end: '2026-12-20',
-				get: blockedErd(options).get,
-				sleep: async () => {}
-			}),
-			/PSL OISST: missing daily value/
-		);
-});
-
 test('a chlorophyll pair that loses its connection is fetched week by week', async () => {
 	const times = chlorophyllOptions.times.slice(0, 2);
 	const get = async (url) => {
@@ -348,4 +203,88 @@ test('a chlorophyll pair that loses its connection is fetched week by week', asy
 		return chlorophyllCsv([start]);
 	};
 	assert.equal((await collectChlorophyll({ times, get })).length, 2 * 342);
+});
+
+/** ERD's mirror: `published` maps each day on its time axis to a value. */
+function oisstMirror(published) {
+	const requests = [];
+	const axis = [...published.keys()];
+	const get = async (url) => {
+		if (url.includes('.csv?time'))
+			return ['time', 'UTC', ...axis.map((d) => `${d}T12:00:00Z`)].join('\n');
+		const [, from, to] = decodeURIComponent(url).match(/\[\(([\d-]{10})[^)]*\):1:\(([\d-]{10})/);
+		requests.push([from, to]);
+		// Like ERDDAP, a request for a day off the axis would answer with its neighbour.
+		const nearest = (day) =>
+			axis.reduce((a, b) =>
+				Math.abs(Date.parse(b) - Date.parse(day)) < Math.abs(Date.parse(a) - Date.parse(day))
+					? b
+					: a
+			);
+		return [
+			'time,depth,latitude,longitude,sst',
+			'UTC,m,degrees_north,degrees_east,degree_C',
+			...axis
+				.filter((d) => d >= nearest(from) && d <= nearest(to))
+				.map((d) => `${d}T12:00:00Z,0,-17.625,210.125,${published.get(d)}`)
+		].join('\n');
+	};
+	return { get, requests };
+}
+const readMirror = (get, previous, start = '2026-11-01') =>
+	readNewOisst({ previous, start, end: '2026-12-27', get, sleep: async () => {} });
+
+test('OISST adds later days around one that NOAA never finalised', async () => {
+	const published = daily('2026-11-01', '2026-12-07', 26);
+	published.delete('2026-11-15');
+	const { get, requests } = oisstMirror(published);
+	const rows = await readMirror(get, daily('2026-11-01', '2026-11-14', 25));
+	assert.deepEqual(requests, [
+		['2026-11-16', '2026-11-30'],
+		['2026-12-01', '2026-12-07']
+	]);
+	assert.equal(rows.size, 22);
+	assert.ok(!rows.has('2026-11-15'));
+	assert.ok(!rows.has('2026-11-14'));
+});
+
+test('OISST fills an old hole once NOAA publishes it', async () => {
+	const { get, requests } = oisstMirror(daily('2026-11-01', '2026-12-07', 26));
+	const previous = daily('2026-11-01', '2026-12-07', 25);
+	previous.delete('2026-11-15');
+	assert.deepEqual([...(await readMirror(get, previous))], [['2026-11-15', { sst: 26 }]]);
+	assert.deepEqual(requests, [['2026-11-15', '2026-11-15']]);
+});
+
+test('OISST never touches published values, even when the time axis is cut short', async () => {
+	const { get, requests } = oisstMirror(daily('2026-11-01', '2026-11-03', 26));
+	const rows = await readMirror(get, daily('2026-11-01', '2026-11-20', 25));
+	assert.equal(rows.size, 0);
+	assert.equal(requests.length, 0);
+});
+
+test('OISST builds an empty snapshot from the start', async () => {
+	const { get } = oisstMirror(daily('2026-11-01', '2026-12-07', 26));
+	assert.equal((await readMirror(get, new Map())).size, 37);
+});
+
+test('OISST fails on a published day without a value and on an unreadable time axis', async () => {
+	const published = daily('2026-11-01', '2026-12-07', 26);
+	published.set('2026-11-20', 'NaN');
+	await assert.rejects(
+		readMirror(oisstMirror(published).get, new Map()),
+		/missing daily value 2026-11-20/
+	);
+	await assert.rejects(
+		readMirror(async () => '<html></html>', new Map()),
+		/unreadable time axis/
+	);
+});
+
+test('dayRuns splits at gaps and month ends', () => {
+	assert.deepEqual(dayRuns(['2026-11-28', '2026-11-30', '2026-12-01', '2026-12-02']), [
+		['2026-11-28', '2026-11-28'],
+		['2026-11-30', '2026-11-30'],
+		['2026-12-01', '2026-12-02']
+	]);
 });
