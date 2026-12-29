@@ -10,7 +10,7 @@
  * Sources (all free, no API key):
  * - Open-Meteo Historical Weather API (ERA5 / ERA5-Land reanalysis, CC BY 4.0)
  * - Open-Meteo Marine API with `models=era5_ocean` (waves, swell)
- * - NOAA OISST v2.1 daily SST via NOAA CoastWatch ERDDAP (NOAA PSL THREDDS when that is down)
+ * - NOAA OISST v2.1 daily SST via NOAA CoastWatch ERDDAP
  * - NOAA Coral Reef Watch 5 km daily heat stress via PacIOOS ERDDAP
  * - NOAA S-NPP VIIRS weekly chlorophyll-a (NOAA STAR / CoastWatch ERDDAP), offshore ring (#23)
  * - UHSLC fast-delivery hourly sea level, Papeete (station 015)
@@ -32,7 +32,7 @@ import { createGet, refreshJobs, sleep, WEATHER_CHUNK_DELAY_MS } from './externa
 
 import {
 	readSeries,
-	readOisst,
+	readNewOisst,
 	chunks,
 	monthChunks,
 	readChlorophyllGrids,
@@ -218,7 +218,7 @@ function previousOisst() {
 }
 
 async function oisst() {
-	const values = await readOisst({
+	const values = await readNewOisst({
 		previous: previousOisst(),
 		start: START,
 		end: daysAgo(2),
